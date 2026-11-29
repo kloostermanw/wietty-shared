@@ -83,8 +83,8 @@ struct ControlModelsTests {
                 hasUpstream: true, upstreamRef: "origin/feature/control-channel",
                 hasBase: true, baseRef: "origin/develop", baseAhead: 5, baseBehind: 3,
                 uncommitted: 4,
-                issueNumber: 84, issueURL: URL(string: "https://github.com/example/wietty/issues/84"),
-                prNumber: 91, prURL: URL(string: "https://github.com/example/wietty/pull/91"),
+                issueNumber: 84, issueURLString: "https://github.com/example/wietty/issues/84",
+                prNumber: 91, prURLString: "https://github.com/example/wietty/pull/91",
                 checks: GitChecks(passing: 6, failing: 1, cancelled: 2, skipped: 3, pending: 4,
                                   summary: "1 failing, 2 cancelled, 6 successfull checks, 4 pending"))),
         Workspace(id: second, name: "notes", terminals: [], git: nil),
@@ -98,6 +98,36 @@ struct ControlModelsTests {
 
     @Test func aLiteralPartDecodesToItsValues() throws {
         #expect(try Self.decodePart(Self.literalPart) == Self.literalValue)
+    }
+
+    @Test func theAddressesOfALiteralPartReadAsURLs() throws {
+        let git = try #require(try Self.decodePart(Self.literalPart)[0].git)
+        #expect(git.issueURLString == "https://github.com/example/wietty/issues/84")
+        #expect(git.issueURL == URL(string: "https://github.com/example/wietty/issues/84"))
+        #expect(git.prURLString == "https://github.com/example/wietty/pull/91")
+        #expect(git.prURL == URL(string: "https://github.com/example/wietty/pull/91"))
+    }
+
+    /// An address is a string on the wire, so one that is no URL costs the link and
+    /// nothing else: the part still decodes, and the string is sent on as it came.
+    @Test(arguments: ["", "http://[::1"])
+    func anAddressThatIsNoURLLeavesThePartDecodable(address: String) throws {
+        #expect(URL(string: address) == nil)
+        let git = String(Self.minimalGit.dropLast()) + #","issue_url":"\#(address)","pr_url":"\#(address)"}"#
+        let part = try Self.decodePart(Self.workspace(git: git))
+        let state = try #require(part[0].git)
+        #expect(state.branch == "main")
+        #expect(state.issueURLString == address)
+        #expect(state.prURLString == address)
+        #expect(state.issueURL == nil)
+        #expect(state.prURL == nil)
+        #expect(String(decoding: try ControlJSON.encode(part), as: UTF8.self).contains(#""issue_url":"\#(address)""#))
+    }
+
+    @Test func noAddressIsNoURL() {
+        let state = GitState(branch: "main", ahead: 0, behind: 0, hasUpstream: false)
+        #expect(state.issueURL == nil)
+        #expect(state.prURL == nil)
     }
 
     /// The other direction, against text written out here: every name the encoder
@@ -208,9 +238,17 @@ struct ControlModelsTests {
         #expect(try Self.decodePart(part) == Self.decodePart(Self.workspace(git: nil)))
     }
 
+    /// A part with everything that is not optional in it, and `checks`, whose own
+    /// fields are all required once it is there.
+    static let fullPart = workspace(
+        git: String(minimalGit.dropLast())
+            + #","checks":{"passing":1,"failing":2,"cancelled":3,"skipped":4,"pending":5,"summary":"ok"}}"#)
+
     static let requiredMembers: [String] = [
+        #""id":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F","#,
         #""name":"w","#,
         #""terminals":["#,
+        #""id":"11111111-2222-3333-4444-555555555555","#,
         #""session":"s","#,
         #""label":"l","#,
         #""kind":"terminal","#,
@@ -225,14 +263,20 @@ struct ControlModelsTests {
         #""base_ahead":0,"#,
         #""base_behind":0,"#,
         #""uncommitted":0"#,
+        #""passing":1,"#,
+        #""failing":2,"#,
+        #""cancelled":3,"#,
+        #""skipped":4,"#,
+        #""pending":5,"#,
+        #""summary":"ok""#,
     ]
 
     /// One row or one workspace with a field missing fails the whole part. Both sides
     /// are one version, so there is nothing to be lenient about.
     @Test(arguments: requiredMembers)
     func aMissingFieldFailsThePart(member: String) throws {
-        let sound = Self.workspace(git: Self.minimalGit)
-        #expect(sound.contains(member))
+        let sound = Self.fullPart
+        #expect(sound.components(separatedBy: member).count == 2)
         // Renamed and not removed, so the text stays JSON whatever stood around the member.
         let broken = sound.replacingOccurrences(of: member, with: member.replacingOccurrences(of: #"":"#, with: #"_x":"#))
         #expect(broken != sound)
@@ -243,12 +287,6 @@ struct ControlModelsTests {
     @Test func aMistypedFieldFailsThePart() {
         let part = Self.workspace(git: nil).replacingOccurrences(of: #""running":true"#, with: #""running":"yes""#)
         #expect(throws: DecodingError.self) { _ = try Self.decodePart(part) }
-    }
-
-    @Test func aChecksObjectWithAFieldMissingFailsThePart() {
-        let git = String(Self.minimalGit.dropLast())
-            + #","checks":{"passing":1,"failing":0,"cancelled":0,"skipped":0,"pending":0}}"#
-        #expect(throws: DecodingError.self) { _ = try Self.decodePart(Self.workspace(git: git)) }
     }
 
     // MARK: Methods, params and results
