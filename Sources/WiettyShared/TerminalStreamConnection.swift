@@ -15,7 +15,7 @@ public enum TerminalEndReason: Equatable, Sendable {
 
 /// The four calls the connection makes on its socket. `URLSessionWebSocketTask` is the
 /// only one in production; the tests hand in a fake so the receive loop can be driven
-/// without a server.
+/// without a server. `WebSocketControlLink` has its socket behind this too.
 protocol WebSocketTransport: AnyObject, Sendable {
     /// The largest incoming message the socket accepts. URLSession's default is 1 MiB,
     /// which a snapshot with real history exceeds.

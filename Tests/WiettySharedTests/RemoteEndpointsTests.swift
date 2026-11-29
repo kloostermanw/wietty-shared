@@ -11,6 +11,19 @@ import Foundation
         #expect(endpoints.control?.absoluteString == "ws://192.168.1.20:7434/control?token=tok")
     }
 
+    /// The control channel is the old control socket's path with the channel's version
+    /// after the token, which is how the server tells a client of the channel from an
+    /// old one.
+    @Test func theControlChannelURLCarriesTheProtocolVersion() {
+        #expect(ControlProtocol.version == 1)
+        #expect(endpoints.controlChannel?.absoluteString
+                == "ws://192.168.1.20:7434/control?token=tok&protocol=1")
+    }
+
+    @Test func helloURL() {
+        #expect(endpoints.hello?.absoluteString == "http://192.168.1.20:7434/api/hello?token=tok")
+    }
+
     @Test func theAttachURLCarriesVersionAndMode() {
         #expect(endpoints.attach(sessionId: "s1", resize: .repaint)?.absoluteString
                 == "ws://192.168.1.20:7434/attach?session=s1&token=tok&protocol=2&resize=repaint")
@@ -53,6 +66,8 @@ import Foundation
         let bad = RemoteEndpoints(RemoteConnection(id: UUID(), name: "B", host: "not a host",
                                                   port: 7434, token: "tok"))
         #expect(bad.control == nil)
+        #expect(bad.controlChannel == nil)
+        #expect(bad.hello == nil)
     }
 
     // MARK: - Session ids with a percent sign
@@ -106,6 +121,20 @@ import Foundation
         let url = withSpecialToken.control
         #expect(url?.absoluteString == "ws://192.168.1.20:7434/control?token=a%26b%3Dc%20t")
         #expect(decodedQueryValue(url, name: "token") == "a&b=c t")
+    }
+
+    @Test func tokenNeedingEncodingSurvivesRoundTripOnTheControlChannelAndHello() {
+        let withSpecialToken = RemoteEndpoints(
+            RemoteConnection(id: UUID(), name: "B", host: "192.168.1.20", port: 7434, token: "a&b=c t")
+        )
+        let channel = withSpecialToken.controlChannel
+        #expect(channel?.absoluteString
+                == "ws://192.168.1.20:7434/control?token=a%26b%3Dc%20t&protocol=1")
+        #expect(decodedQueryValue(channel, name: "token") == "a&b=c t")
+        #expect(decodedQueryValue(channel, name: "protocol") == "1")
+        let hello = withSpecialToken.hello
+        #expect(hello?.absoluteString == "http://192.168.1.20:7434/api/hello?token=a%26b%3Dc%20t")
+        #expect(decodedQueryValue(hello, name: "token") == "a&b=c t")
     }
 
     /// Percent-decodes a single query value the way Hummingbird's `URI.value.percentDecode()`
