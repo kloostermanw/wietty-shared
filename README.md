@@ -24,7 +24,7 @@ The protocol itself is documented in the macOS repo, at `docs/remote-access.md`.
 
 ## Requirements
 
-iOS 16, macOS 14. Nothing outside Foundation, Combine, and Security, so the package builds for
+iOS 17, macOS 14. Nothing outside Foundation, Combine, and Security, so the package builds for
 either platform without conditionals.
 
 ## Tests
@@ -36,9 +36,9 @@ swift test
 ## SwiftUI note
 
 The observable types conform to `ObservableObject` rather than using the `@Observable` macro,
-because the iPadOS client supports iOS 16 and the macro needs iOS 17. Nested `ObservableObject`
-changes do not propagate, so render each connection's UI from a subview that observes its own
-`RemoteWorkspaceStore`.
+because they were written when the package still supported iOS 16, and the macro needs iOS 17.
+Nested `ObservableObject` changes do not propagate, so render each connection's UI from a subview
+that observes its own `RemoteWorkspaceStore`.
 
 ## Consuming this package
 
