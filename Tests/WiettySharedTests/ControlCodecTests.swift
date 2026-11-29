@@ -84,14 +84,37 @@ struct ControlCodecTests {
     }
 
     /// The bytes of an embedded value come back as they were sent, whitespace inside
-    /// them included and whitespace around them left out.
+    /// them included and whitespace around them left out. All four kinds of JSON
+    /// whitespace stand between the tokens here: space, tab, line feed, carriage return.
     @Test func theEmbeddedBytesComeBackAsTheyWereSent() {
-        let text = """
-         { "params" :  { "a" : "} \\" { ]" , "b" : [ 1 , { } ] }  ,
-           "method" : "m" , "id" : 7 , "type" : "request" }\u{20}
-        """
-        #expect(ControlCodec.message(fromText: text)
-                == .request(id: 7, method: "m", params: Self.json(#"{ "a" : "} \" { ]" , "b" : [ 1 , { } ] }"#)))
+        let params = "{ \"a\" :\t\"} \\\" { ]\" ,\r\"b\" : [ 1 ,\n{ } ]\t}"
+        let text = "\t{\r\n \"params\"\t:\r" + params + "\t,\r\"method\"\t:\t\"m\" ,\n"
+            + "\"id\"\r:\r7\t, \"type\" : \"request\"\t}\r\n "
+        #expect(ControlCodec.message(fromText: text) == .request(id: 7, method: "m", params: Self.json(params)))
+    }
+
+    @Test func aScalarValueEndsAtAnyWhitespace() {
+        for space in [" ", "\t", "\n", "\r"] {
+            let text = #"{"type":"state","part":"p","value":true"# + space + "}"
+            #expect(ControlCodec.message(fromText: text) == .state(part: "p", value: Self.json("true")))
+        }
+    }
+
+    /// Every escape JSON has, in an embedded value, comes back as the bytes it was.
+    @Test func everyEscapeOfJSONPassesAsItIs() {
+        let value = #"{"a":"\" \\ \/ \b \f \n \r \t \u00e9 \uABCD \uabcd \uD83D\uDE00","b\n":"\u0000"}"#
+        #expect(ControlCodec.message(fromText: #"{"type":"state","part":"p","value":"# + value + "}")
+                == .state(part: "p", value: Self.json(value)))
+    }
+
+    /// Names are told apart by their bytes. Two that a `String` calls equal, one with
+    /// the letter composed and one with a combining accent, are two members.
+    @Test func namesThatDifferOnlyInHowTheyAreComposedAreTwoMembers() {
+        let composed = "\u{E9}", combining = "e\u{301}"
+        #expect(composed == combining)
+        #expect(Array(composed.utf8) != Array(combining.utf8))
+        let text = "{\"type\":\"hello\",\"protocol\":1,\"\(composed)\":1,\"\(combining)\":2}"
+        #expect(ControlCodec.message(fromText: text) == .hello(protocolVersion: 1))
     }
 
     @Test func aBackslashBeforeAClosingQuoteDoesNotEndTheScanEarly() {
@@ -153,6 +176,7 @@ struct ControlCodecTests {
         #"{"type":"response","id":7,"error":{"code":1,"message":"m"}}"#,
         #"{"type":"response","id":7,"error":"failed"}"#,
         #"{"type":"response","id":7,"error":null}"#,
+        #"{"type":"response","id":1,"result":{},"error":null}"#,
         #"{"type":"state","value":[]}"#,                                // no part
         #"{"type":"state","part":3,"value":[]}"#,
         #"{"type":"state","part":"workspaces"}"#,                       // no value
@@ -167,6 +191,21 @@ struct ControlCodecTests {
         #"{"t\u0079pe":"hello","protocol":1}"#,                         // a name with an escape in it
         #"{"type":"request","id":7,"method":"m","par\u0061ms":[1]}"#,
         "\u{FEFF}" + #"{"type":"hello","protocol":1}"#,                 // a byte order mark
+        // A string with a broken escape, which one reader could end elsewhere than
+        // another. In the first, a reader that skips four bytes after `\u` sees `params`
+        // and one that skips a byte does not. In the second the same hides `result`.
+        #"{"type":"request","id":1,"method":"m","a":["\u000\"],"params":{"k":1},"z":"],",":1":2}"#,
+        #"{"type":"response","id":1,"error":{"code":"c","message":"m"},"a":["\u000\"],"result":{},"z":"],",":1":2}"#,
+        #"{"type":"state","part":"p","value":"\q"}"#,
+        #"{"type":"state","part":"p","value":"\u12G4"}"#,
+        #"{"type":"state","part":"p","value":"\u12"}"#,
+        #"{"type":"state","part":"p","value":[{"deep":["\x41"]}]}"#,
+        #"{"type":"hello","protocol":1,"later":"\q"}"#,                  // in a member nobody reads
+        #"{"type":"hello","protocol":1,"la\qter":1}"#,
+        #"{"type":"state","part":"p","value":"a"# + "\n" + #"b"}"#,      // a raw line feed in a string
+        #"{"type":"state","part":"p","value":"a"# + "\u{0}" + #"b"}"#,   // a raw NUL
+        #"{"type":"state","part":"p","value":"a"# + "\t" + #"b"}"#,      // a raw tab
+        #"{"type":"state","part":"p","value":{"a"# + "\u{1F}" + #"b":1}}"#,
     ]
 
     @Test(arguments: malformed)
@@ -191,22 +230,78 @@ struct ControlCodecTests {
         #expect(ControlCodec.message(fromText: text) == nil)
     }
 
-    /// The codec finds where an embedded value begins and ends. Whether the value is
-    /// sound all the way through is for whoever decodes it: one with a broken escape or
-    /// a broken number is refused here or there, and is never read as something.
-    @Test(arguments: [#"{"terminal":"\q"}"#, #"{"terminal":01}"#])
-    func aBrokenEmbeddedValueIsRefusedHereOrByItsDecoder(params: String) {
+    /// A string is checked wherever it stands, so a broken escape inside an embedded
+    /// value is no message. It has no request id either: where a string ends is then
+    /// not certain, so neither is which member is the id.
+    @Test func aBrokenEscapeInAnEmbeddedValueIsNoMessageAndHasNoId() {
+        let text = #"{"type":"request","id":7,"method":"terminal.stop","params":{"terminal":"\q"}}"#
+        #expect(ControlCodec.message(fromText: text) == nil)
+        #expect(ControlCodec.message(fromSocketPayload: Array(text.utf8)) == nil)
+        #expect(ControlCodec.requestId(inText: text) == nil)
+    }
+
+    /// A number is not checked. One that is no JSON, in a member the decoder of the
+    /// value never reads, passes the codec and that decoder both.
+    @Test func aBrokenNumberNobodyReadsPassesTheCodecAndTheDecoder() throws {
+        let params = #"{"terminal":"11111111-2222-3333-4444-555555555555","x":01}"#
         let text = #"{"type":"request","id":7,"method":"terminal.stop","params":"# + params + "}"
-        switch ControlCodec.message(fromText: text) {
-        case nil:
-            break
-        case .request(let id, _, let embedded):
-            #expect(id == 7)
-            #expect(embedded == Self.json(params))
-            #expect(throws: (any Error).self) { _ = try ControlJSON.decode(TerminalParams.self, from: embedded) }
-        default:
-            Issue.record("a request must not come back as another message")
+        #expect(ControlCodec.message(fromText: text)
+                == .request(id: 7, method: "terminal.stop", params: Self.json(params)))
+        #expect(try ControlJSON.decode(TerminalParams.self, from: Self.json(params))
+                == TerminalParams(terminal: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!))
+    }
+
+    /// One the decoder does read passes the codec and is refused by the decoder.
+    @Test(arguments: ["01", "1.", "1e", "-"])
+    func aBrokenNumberIsFoundByTheDecoderThatReadsIt(number: String) {
+        struct Count: Decodable { var count: Int }
+        let value = #"{"count":"# + number + "}"
+        #expect(ControlCodec.message(fromText: #"{"type":"state","part":"p","value":"# + value + "}")
+                == .state(part: "p", value: Self.json(value)))
+        #expect(throws: DecodingError.self) { _ = try ControlJSON.decode(Count.self, from: Self.json(value)) }
+    }
+
+    /// What an escape stands for is not looked at either: half a surrogate pair passes
+    /// the codec, and whoever decodes the string refuses it.
+    @Test func halfASurrogatePairPassesTheCodecAndNotTheDecoder() {
+        let value = #"{"session":"\ud800"}"#
+        #expect(ControlCodec.message(fromText: #"{"type":"state","part":"p","value":"# + value + "}")
+                == .state(part: "p", value: Self.json(value)))
+        #expect(throws: DecodingError.self) { _ = try ControlJSON.decode(SessionResult.self, from: Self.json(value)) }
+    }
+
+    // MARK: Integer fields
+
+    static func request(id literal: String) -> String {
+        #"{"type":"request","id":"# + literal + #","method":"m"}"#
+    }
+
+    /// An id is an integer by its value, not by how it is spelled, and it is an `Int`.
+    @Test(arguments: [("7.0", 7), ("1e2", 100), ("-0", 0), ("-0.0", 0), ("-5", -5),
+                      ("9223372036854775807", Int.max), ("-9223372036854775808", Int.min)])
+    func anIdIsReadByItsValue(literal: String, id: Int) {
+        let text = Self.request(id: literal)
+        #expect(ControlCodec.message(fromText: text) == .request(id: id, method: "m", params: Self.json("{}")))
+        #expect(ControlCodec.requestId(inText: text) == id)
+    }
+
+    @Test(arguments: ["9223372036854775808", "-9223372036854775809", "7.5", "1e400", "1e-2"])
+    func anIdThatIsNoIntIsNoMessageAndNoId(literal: String) {
+        let text = Self.request(id: literal)
+        #expect(ControlCodec.message(fromText: text) == nil)
+        #expect(ControlCodec.requestId(inText: text) == nil)
+    }
+
+    @Test func theLargestAndSmallestIdSurviveTheRoundTrip() {
+        for id in [Int.max, Int.min] {
+            let message = ControlMessage.request(id: id, method: "m", params: Self.json("{}"))
+            #expect(ControlCodec.message(fromText: ControlCodec.text(for: message)) == message)
         }
+    }
+
+    @Test func aProtocolVersionIsReadByItsValue() {
+        #expect(ControlCodec.message(fromText: #"{"type":"hello","protocol":1.0}"#) == .hello(protocolVersion: 1))
+        #expect(ControlCodec.message(fromText: #"{"type":"hello","protocol":2e0}"#) == .hello(protocolVersion: 2))
     }
 
     // MARK: The id of a broken request
