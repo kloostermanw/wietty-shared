@@ -43,7 +43,7 @@ import Foundation
 /// `@unchecked Sendable`: `phase` is the only state that changes, and it is read and
 /// written under `lock` only. The compiler could check that for a lock that owns its
 /// state, but the one there is for these platforms (`OSAllocatedUnfairLock`) lives in
-/// `os`, and this package imports Foundation, Combine and Security only.
+/// `os`, and this package imports Foundation, Observation, Combine and Security only.
 public final class WebSocketControlLink: ControlLink, @unchecked Sendable {
     private enum Phase {
         case idle
