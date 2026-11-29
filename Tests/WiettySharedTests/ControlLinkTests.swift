@@ -104,8 +104,9 @@ struct ControlLinkTests {
         withExtendedLifetime(link) {}
     }
 
-    /// The public initializer makes its socket on `start()` only, so a link that is
-    /// made and stopped touches no network.
+    /// A link of the public initializer that is stopped before it was started makes its
+    /// one `.closed` and finishes its stream. That it opened no socket on the way is not
+    /// something this test sees: `nothingIsOpenedBeforeStart` shows that, on the seam.
     @Test func aLinkOfThePublicInitializerClosesWithoutEverStarting() async throws {
         let url = try #require(RemoteEndpoints(host: "127.0.0.1", port: 1, token: Self.token).controlChannel)
         let link = WebSocketControlLink(url: url)
@@ -292,6 +293,64 @@ struct ControlLinkTests {
         #expect(seen == [.message(hello), .closed])
     }
 
+    /// A send whose completion the socket still holds does not hold the link: the
+    /// completion captures it weakly. With a strong capture the link would outlive its
+    /// owner for as long as the socket keeps the completion, open, with nobody to stop it.
+    @Test func aLinkWithASendInFlightIsReleasedAndCloses() async throws {
+        let factory = Factory()
+        var link: WebSocketControlLink? = WebSocketControlLink(transport: { factory.make() })
+        let events = try #require(link).events
+        link?.start()
+        let socket = try #require(factory.all.first)
+        link?.send(hello)
+        #expect(socket.sent.count == 1)
+        link = nil
+        // Required, not expected: a link that is still alive never finishes its stream.
+        try #require(socket.cancelled)
+        var seen: [ControlLinkEvent] = []
+        for await event in events { seen.append(event) }
+        #expect(seen == [.closed])
+        socket.completeSends(with: FakeTransport.Failure())
+    }
+
+    // MARK: A reader that is cancelled
+
+    /// Cancelling the task that reads `events` ends the stream for good, which is what
+    /// `AsyncStream` does, and it ends it with no `.closed`. The link is not closed by
+    /// it: its socket stays open and still sends. Only `stop()` closes it, and the
+    /// `.closed` it makes then has no stream left to arrive on.
+    @Test func cancellingTheReaderEndsTheStreamWithoutClosedAndLeavesTheLinkOpen() async throws {
+        let (link, socket) = try started()
+        let (read, readSignal) = AsyncStream.makeStream(of: ControlLinkEvent.self)
+        let events = link.events
+        let reader = Task {
+            var seen: [ControlLinkEvent] = []
+            for await event in events {
+                seen.append(event)
+                readSignal.yield(event)
+            }
+            return seen
+        }
+        socket.complete(.success(text(hello)))
+        var firstRead = read.makeAsyncIterator()
+        #expect(await firstRead.next() == .message(hello))
+
+        reader.cancel()
+        #expect(await reader.value == [.message(hello)])
+
+        #expect(!socket.cancelled)
+        #expect(socket.pendingReceives == 1)
+        link.send(hello)
+        #expect(socket.sent == [.text(ControlCodec.text(for: hello))])
+        // What arrives now is read off the socket and has nowhere to go.
+        socket.complete(.success(text(hello)))
+        #expect(socket.pendingReceives == 1)
+
+        link.stop()
+        #expect(socket.cancelled)
+        #expect(await drained(link) == [])
+    }
+
     // MARK: Sending
 
     @Test func aMessageIsSentAsTheCodecsTextInOneTextFrame() throws {
@@ -411,7 +470,11 @@ struct ControlLinkTests {
         socket.complete(.failure(TokenBearingFailure()))
         let events = await drained(link)
         #expect(events == [.closed])
-        #expect(!String(reflecting: events).contains(Self.token))
-        #expect(!String(reflecting: link).contains(Self.token))
+        // Everything the link holds after both failures, property by property. A link
+        // that kept an error would show its text here.
+        var held = ""
+        dump(link, to: &held)
+        #expect(!held.isEmpty)
+        #expect(!held.contains(Self.token))
     }
 }

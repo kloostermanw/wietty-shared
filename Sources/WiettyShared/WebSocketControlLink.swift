@@ -120,7 +120,12 @@ public final class WebSocketControlLink: ControlLink, @unchecked Sendable {
     }
 
     /// One frame at a time: the next is asked for after this one's event is in the
-    /// stream, so the events are in the order the frames came.
+    /// stream, so the events are in the order the frames came. The loop arms the next
+    /// receive from inside the completion of this one, so it relies on the transport
+    /// calling `completionHandler` later and never from inside `receive`, as URLSession
+    /// does (`TerminalStreamConnection.sendLocked` relies on the same for its sends): a
+    /// transport that completed inside the call would turn the loop into a recursion as
+    /// deep as the frames it has ready.
     private func receive(on socket: any WebSocketTransport) {
         socket.receive { [weak self] result in
             guard let self else { return }

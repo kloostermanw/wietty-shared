@@ -27,6 +27,11 @@ public protocol ControlLink: AnyObject, Sendable {
     /// is stopped twice, or stopped before it was started.
     ///
     /// The stream is for one reader. Events that are not read yet are kept, all of them.
+    ///
+    /// Cancelling the reader's task ends the stream without `.closed` and does not
+    /// close the link; call `stop()`. A reader that may be cancelled must not wait for
+    /// `.closed`, and the stream it left reads as finished for whoever iterates it
+    /// afterwards, so what the link receives from then on reaches nobody.
     var events: AsyncStream<ControlLinkEvent> { get }
 
     /// Opens the connection. The first call does; a later one does nothing, whether the
