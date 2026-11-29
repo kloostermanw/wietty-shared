@@ -123,15 +123,24 @@ public struct GitState: Codable, Equatable, Sendable {
     public var baseBehind: Int
     public var uncommitted: Int
     public var issueNumber: Int?
-    public var issueURL: URL?
+    /// The issue's address as the serving Mac sent it, `issue_url` on the wire. A
+    /// string, so that one this client cannot read as a URL costs the link and not the
+    /// whole part. `issueURL` is what to open.
+    public var issueURLString: String?
     public var prNumber: Int?
-    public var prURL: URL?
+    /// The pull request's address, `pr_url` on the wire. As `issueURLString`.
+    public var prURLString: String?
     public var checks: GitChecks?
+
+    /// Nil when there is no address or it is no URL.
+    public var issueURL: URL? { issueURLString.flatMap(URL.init(string:)) }
+    /// Nil when there is no address or it is no URL.
+    public var prURL: URL? { prURLString.flatMap(URL.init(string:)) }
 
     public init(branch: String, ahead: Int, behind: Int, hasUpstream: Bool, upstreamRef: String? = nil,
                 hasBase: Bool = false, baseRef: String? = nil, baseAhead: Int = 0, baseBehind: Int = 0,
-                uncommitted: Int = 0, issueNumber: Int? = nil, issueURL: URL? = nil,
-                prNumber: Int? = nil, prURL: URL? = nil, checks: GitChecks? = nil) {
+                uncommitted: Int = 0, issueNumber: Int? = nil, issueURLString: String? = nil,
+                prNumber: Int? = nil, prURLString: String? = nil, checks: GitChecks? = nil) {
         self.branch = branch
         self.ahead = ahead
         self.behind = behind
@@ -143,22 +152,20 @@ public struct GitState: Codable, Equatable, Sendable {
         self.baseBehind = baseBehind
         self.uncommitted = uncommitted
         self.issueNumber = issueNumber
-        self.issueURL = issueURL
+        self.issueURLString = issueURLString
         self.prNumber = prNumber
-        self.prURL = prURL
+        self.prURLString = prURLString
         self.checks = checks
     }
 
-    /// Spelled out for the two URLs only. `ControlJSON` turns `issue_url` into
-    /// `issueUrl` when it reads, which is not how the property is spelled, so the key
-    /// of each is given here in the camel case the key strategies work from. Without
-    /// this the encoder would still write `issue_url` and the decoder would silently
-    /// read nil.
+    /// Spelled out for the two addresses only, whose wire names are `issue_url` and
+    /// `pr_url`. Each key is given in the camel case the key strategies of `ControlJSON`
+    /// work from: they write `issueUrl` as `issue_url` and read `issue_url` as `issueUrl`.
     private enum CodingKeys: String, CodingKey {
         case branch, ahead, behind, hasUpstream, upstreamRef, hasBase, baseRef, baseAhead, baseBehind
         case uncommitted, issueNumber, prNumber, checks
-        case issueURL = "issueUrl"
-        case prURL = "prUrl"
+        case issueURLString = "issueUrl"
+        case prURLString = "prUrl"
     }
 }
 
