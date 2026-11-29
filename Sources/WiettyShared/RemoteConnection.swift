@@ -1,5 +1,5 @@
 import Foundation
-import Combine
+import Observation
 
 public struct RemoteConnection: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
@@ -17,8 +17,10 @@ public struct RemoteConnection: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-@MainActor
-public final class RemoteConnectionsStore: ObservableObject {
+/// The saved connections. `@Observable`, so a view that reads `connections` is redrawn
+/// when one is added, changed or removed.
+@MainActor @Observable
+public final class RemoteConnectionsStore {
     /// Metadata persisted to UserDefaults. Deliberately excludes `token`, which is
     /// kept out of plaintext storage and lives in the `SecretStore` instead.
     private struct ConnectionMetadata: Codable {
@@ -28,10 +30,10 @@ public final class RemoteConnectionsStore: ObservableObject {
         var port: Int
     }
 
-    @Published public private(set) var connections: [RemoteConnection]
-    private let defaults: UserDefaults
-    private let secretStore: SecretStore
-    private let key = "wietty.remote.connections"
+    public private(set) var connections: [RemoteConnection]
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let secretStore: SecretStore
+    @ObservationIgnored private let key = "wietty.remote.connections"
 
     public init(defaults: UserDefaults = .standard, secretStore: SecretStore = KeychainSecretStore()) {
         self.defaults = defaults

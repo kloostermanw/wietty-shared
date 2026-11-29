@@ -12,8 +12,14 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `RemoteWorkspace`, `RemoteSession`, `RemoteGit`, `RemoteChecks` | Remote native models, with no local filesystem notion |
 | `RemoteSnapshotDecoder` | Decodes a `/control` snapshot into those models, tolerantly |
 | `RemoteEndpoints` | Every URL one remote instance exposes |
-| `RemoteWorkspaceStore` | One instance's live state: the `/control` socket, plus REST actions |
-| `RemoteWorkspacesController` | Maps saved connections to live stores |
+| `RemoteWorkspaceStore` | One instance's live state: the old `/control` socket, plus REST actions. Replaced by `WorkspaceStore` and removed once both apps have moved |
+| `RemoteWorkspacesController` | Maps saved connections to live `RemoteWorkspaceStore`s. Replaced by `WorkspaceStoresController` and removed with its store |
+| `ControlMessage`, `ControlCodec`, `ControlProtocol`, `ControlError` | The control channel's messages (protocol version 1) and their WebSocket and Unix socket framings. Used by the server too |
+| `Workspace`, `TerminalRow`, `GitState`, `GitChecks` | The `workspaces` state part of the control channel |
+| `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
+| `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
+| `WorkspaceStore` | One Mac's workspaces and the actions on their terminals, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
+| `WorkspaceStoresController` | Maps saved connections to live `WorkspaceStore`s |
 | `StreamMessage`, `StreamCodec`, `StreamFrameReader` | The terminal stream's messages (protocol version 2) and their WebSocket and Unix socket framings. Used by the server too; the Unix socket framing only between the macOS app's server and its own pane |
 | `TerminalStreamConnection` | One session's `/attach` stream, in both directions, bound to no actor. Accepts messages up to `StreamProtocol.maxMessageSize` (64 MiB) |
 | `GridOwnership` | Whether this viewer's claim is the grid in force, counted from the claims sent and the resizes received |
@@ -24,8 +30,8 @@ The protocol itself is documented in the macOS repo, at `docs/remote-access.md`.
 
 ## Requirements
 
-iOS 17, macOS 14. Nothing outside Foundation, Combine, and Security, so the package builds for
-either platform without conditionals.
+iOS 17, macOS 14. Nothing outside Foundation, Observation, Combine, and Security, so the package
+builds for either platform without conditionals.
 
 ## Tests
 
@@ -35,14 +41,51 @@ swift test
 
 ## SwiftUI note
 
-The observable types conform to `ObservableObject` rather than using the `@Observable` macro,
-because they were written when the package still supported iOS 16, and the macro needs iOS 17.
-Nested `ObservableObject` changes do not propagate, so render each connection's UI from a subview
-that observes its own `RemoteWorkspaceStore`.
+`WorkspaceStore`, `WorkspaceStoresController` and `RemoteConnectionsStore` use the `@Observable`
+macro. A view that reads one of them is redrawn when what it read changes, also when it reached a
+store through `WorkspaceStoresController.stores`, so no subview per store is needed. Hold one with
+`@State` or pass it as a plain property. `@ObservedObject`, `@StateObject` and `@EnvironmentObject`
+do not accept these types: `RemoteConnectionsStore` was an `ObservableObject` before 2.0.0, and a
+consumer that held it that way has to change.
+
+`RemoteWorkspaceStore` and `RemoteWorkspacesController` still conform to `ObservableObject`, as they
+did when the package supported iOS 16, and stay that way until they are removed. Nested
+`ObservableObject` changes do not propagate, so render each connection's UI from a subview that
+observes its own `RemoteWorkspaceStore`.
 
 ## Consuming this package
 
 A few things are easy to get wrong because nothing in the type system enforces them.
+
+The control channel (`WorkspaceStore`):
+
+- `workspaces` is the last state the store was sent, and it is current only while `state` is
+  `.connected`. A drop does not clear it and neither does `stop()`. Gate any UI that acts on
+  `workspaces` on `state`, or a Mac that is gone shows its terminals as live.
+- Call `WorkspaceStoresController.sync()` once at launch and again after every add, edit, or
+  remove of a connection. Nothing enforces this, and a missed call fails silently.
+- Every action is `async throws` and waits for the server's answer. It throws a `ControlError`:
+  the server's own (`not-found`, `invalid`, `failed`, `unknown-method`, with a message worth
+  showing as it is), or one the store makes, `timeout` after 15 seconds with no answer,
+  `connection-lost` when the link closed first or there is none, and `invalid` for a request too
+  large to send or an answer that could not be read. When an action returns, `workspaces`
+  already holds the state the action produced.
+- A request that times out closes the connection. The link has no ping, so a Mac that vanished
+  without closing is only noticed this way. Every other request in flight then fails with
+  `connection-lost`, and the store connects again as after any drop.
+- Attach to the session `activate(terminal:)` and `restart(terminal:)` return, not to the one the
+  row carried before. Every method names a row by the row's id, never by a session id.
+- `stop(terminal:)` ends a row's program and keeps the row, where `close(terminal:)` removes the
+  row as well. Neither is `stop()`, which ends the store's own connection.
+- `.unauthorized` and `.incompatible(server:client:)` are final: the store does not try again
+  until it is stopped and started, or replaced through `sync()` after the connection was edited.
+  `.unreachable` is retried every 2 seconds, except for a connection whose address builds no URL.
+- A local store (one made with `makeLink` and no probe) cannot tell why its link dropped, so it is
+  `.unreachable` at once and tries again after the retry delay.
+- Cancelling the task that reads `ControlLink.events` ends the stream without `.closed` and does
+  not close the link. Whoever owns a link closes it with `stop()`.
+
+The old control socket (`RemoteWorkspaceStore`) and the terminal stream:
 
 - `workspaces` is only meaningful while `state == .connected`. `RemoteWorkspaceStore` does not
   clear the last good snapshot on a drop, so a disconnected store still holds it indefinitely.

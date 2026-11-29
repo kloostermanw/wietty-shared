@@ -60,11 +60,13 @@ name). Using the product name fails to resolve a scheme.
 ## Constraints that make this package shareable
 Breaking any of these turns a shared package back into two copies, so they are not preferences:
 
-- **Foundation, Combine, and Security only.** No AppKit, no UIKit, no SwiftUI. The package builds
-  for either platform without conditionals, and importing a UI framework would end that.
-- **iOS 16 and macOS 14 minimums.** The iPadOS client supports iOS 16, so the `@Observable` macro
-  (iOS 17) is unavailable: observable types are `ObservableObject` with `@Published private(set)`.
-  Do not migrate to `@Observable` while iOS 16 is supported.
+- **Foundation, Observation, Combine, and Security only.** No AppKit, no UIKit, no SwiftUI. The
+  package builds for either platform without conditionals, and importing a UI framework would end
+  that.
+- **iOS 17 and macOS 14 minimums.** The `@Observable` macro (iOS 17) is available, and
+  `WorkspaceStore`, `WorkspaceStoresController` and `RemoteConnectionsStore` use it.
+  `RemoteWorkspaceStore` and `RemoteWorkspacesController` are still `ObservableObject` with
+  `@Published private(set)`, and stay so until they are removed.
 - **Nested `ObservableObject` changes do not propagate.** `RemoteWorkspacesController.stores` holds
   stores, so a consumer observing only the controller never redraws on a snapshot. This is a
   documented consumer obligation, not something the package can fix; see the README.
@@ -77,7 +79,7 @@ package" section carries the rules a consumer cannot discover from the type syst
 `workspaces` on `state`, calling `sync()`, the nested observation trap). Keep that section in sync
 in the same change whenever behavior a consumer depends on changes.
 
-The two sockets differ in what the tests cover:
+The sockets differ in what the tests cover:
 
 - **`TerminalStreamConnection` has an injection seam.** Its socket sits behind
   `WebSocketTransport`, and `TerminalStreamSocketLoopTests` drives the receive loop and the
@@ -93,6 +95,16 @@ The two sockets differ in what the tests cover:
   cannot be built. The receive loop, its `task === self.socket` guard, the drop, the probe and
   the reconnect after two seconds are verified by inspection, so a change to them needs manual
   verification against a live server, in the macOS app, before publishing.
+- **`WebSocketControlLink` has the same seam, and `WorkspaceStore` one of its own.** The link's
+  socket sits behind `WebSocketTransport` too, and `ControlLinkTests` drives it through the
+  `FakeTransport`: opening, the message size limit in both directions, the order of the events,
+  the one `.closed` however the link ends, what is dropped, a reader that is cancelled, and that
+  nothing of an error reaches the events. The store sits on `ControlLink`, so `WorkspaceStoreTests`
+  drives it through a `FakeControlLink` with the sleep and the probe in the test's hands: the
+  handshake, the state, each request, a timeout, a drop and what follows it, and what an old
+  link may still say. Not covered are `URLSessionWebSocketTask` itself over a live connection and
+  the store's probe of `GET /api/hello` on `URLSession.shared`. The macOS app proves both
+  against its real server.
 
 Never use dashes (— or -) as punctuation in documentation or README files. Rephrase using periods,
 commas, or parentheses instead.
