@@ -65,6 +65,18 @@ public struct RemoteEndpoints: Equatable, Sendable {
 
     public var control: URL? { URL(string: "\(wsBase)/control?token=\(Self.queryEncoded(token))") }
 
+    /// The control channel, in protocol version `ControlProtocol.version`. It is the
+    /// path of `control` with the version after the token, as `attach` has it: a server
+    /// that finds no `protocol` here takes the client for one of the old control socket.
+    public var controlChannel: URL? {
+        URL(string: "\(wsBase)/control?token=\(Self.queryEncoded(token))"
+            + "&protocol=\(ControlProtocol.version)")
+    }
+
+    /// Answers 200 to a good token and 401 to a wrong one, which is how a client of the
+    /// control channel tells a wrong token from a host it cannot reach.
+    public var hello: URL? { api("api/hello") }
+
     /// One session's terminal stream, in protocol version `StreamProtocol.version`. The
     /// version and the resize mode are appended after the token, so the part of the URL a
     /// version 1 server matched on is unchanged. A server that finds no `protocol` here
