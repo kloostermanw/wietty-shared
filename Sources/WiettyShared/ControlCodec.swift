@@ -12,11 +12,24 @@ public enum ControlFrameError: Error, Equatable, Sendable {
 /// big endian length (the type byte plus the JSON), the type byte `0x01`, the JSON.
 ///
 /// The JSON a message carries (`params`, a result, a state `value`) is put into the
-/// text as it is, and the reader hands back the same bytes. It is the caller's to be
-/// JSON: the writer does not check it. The reader finds where an embedded value begins
-/// and ends, and of `params` and a result that they are objects. Whether the value is
-/// sound all the way through is found by decoding it with `ControlJSON`, so a decode
-/// that throws is how a broken one shows.
+/// text as it is, and the reader hands back the same bytes. The writer does not check
+/// those bytes: they are the caller's to be JSON.
+///
+/// What the reader checks of a text before it calls it a message:
+/// - That it is one JSON object, as far as `JSONDecoder` looks at a text when it scans
+///   it: the brackets, the commas and colons, the literals. (It lets a comma before a
+///   closing bracket pass inside a value.)
+/// - Every string, at every depth and in every member: after a backslash only one of
+///   `" \ / b f n r t`, or `u` and four hex digits, and no raw byte below 0x20.
+/// - That no member of the object is named twice and no name has an escape in it.
+/// - The fields of the message's type, and of `params` and a result that they are objects.
+///
+/// What it does not check:
+/// - A number inside an embedded value. `01`, `1.` or `1e` pass, and are found by
+///   whoever decodes the value with `ControlJSON`, when that decoder reads the member.
+/// - What an escape stands for. Half a surrogate pair passes and is found the same way.
+/// - A member no decoder reads, here or inside an embedded value, beyond its strings and
+///   where it ends. Nothing ever looks at a number in it.
 public enum ControlCodec {
     // MARK: Writing
 
@@ -76,8 +89,9 @@ public enum ControlCodec {
 
     /// Nil for a text that is no message: no JSON object, a `type` this version does
     /// not know, a known type with a field missing or of the wrong kind, a member named
-    /// twice, or more than `ControlProtocol.maxMessageSize` bytes. A member the type
-    /// does not have is ignored.
+    /// twice, a string that is not sound, or more than `ControlProtocol.maxMessageSize`
+    /// bytes. A member the type does not have is ignored. An integer field is read by
+    /// its value, so `7.0` is 7, and one that does not fit an `Int` is a wrong kind.
     public static func message(fromText text: String) -> ControlMessage? {
         message(json: Array(text.utf8))
     }
@@ -92,8 +106,9 @@ public enum ControlCodec {
     }
 
     /// The id of a request, also of one `message(fromText:)` reads as no message, so
-    /// that it can still be answered. Nil when the text is no JSON object, is no
-    /// `request`, has no integer `id` or has two. The size is not looked at.
+    /// that it can still be answered. Nil when the text is no JSON object by the checks
+    /// of `message(fromText:)` (its strings and its members' names included), is no
+    /// `request`, or has no integer `id`. The size is not looked at.
     public static func requestId(inText text: String) -> Int? {
         struct Head: Decodable {
             var type: String
@@ -175,20 +190,34 @@ public enum ControlCodec {
     fileprivate static let closeBracket = UInt8(ascii: "]")
     fileprivate static let colon = UInt8(ascii: ":")
     fileprivate static let comma = UInt8(ascii: ",")
+    /// What may follow a backslash in a string, `u` aside.
+    fileprivate static let simpleEscapes = Set(#""\/bfnrt"#.utf8)
+    fileprivate static let unicodeEscape = UInt8(ascii: "u")
 }
 
 /// Where the value of each member of a JSON object stands in its bytes, so that an
 /// embedded value can be handed on as the bytes it arrived as.
 ///
-/// It finds where values begin and end and checks nothing else about them: whether the
-/// text is JSON is `JSONDecoder`'s to say, and the codec asks it too. It reads bytes a
-/// peer wrote, so every step is bounds checked, it never recurses, and anything it does
-/// not expect makes the whole text no object (`init` returns nil). So does a member
-/// named twice, and a name with an escape in it, because this reader and `JSONDecoder`
-/// could then disagree about which member is which.
+/// The codec reads the fields of a message with `JSONDecoder` and takes the embedded
+/// values from here, so the two must agree about where every member begins and ends.
+/// Three things keep them from disagreeing, and each makes the whole text no object
+/// (`init` returns nil):
+/// - A string that is not sound: an escape JSON does not have, or a raw byte below
+///   0x20. A reader that takes a broken escape for two bytes and one that takes it for
+///   six end such a string in different places. Checked for every string in the text.
+/// - A member named twice. Names are compared by their bytes, so two that differ only in
+///   how a letter is composed are two members.
+/// - A name with an escape in it, which this reader would not recognise as the name it
+///   spells.
+///
+/// Beyond that it finds where values begin and end and checks nothing about them. It
+/// counts brackets without matching their kinds and takes a scalar to run up to the
+/// next comma, closing bracket or whitespace: whether that is JSON is `JSONDecoder`'s to
+/// say when it scans the text, and it does not look inside a number it is not asked
+/// for. It reads bytes a peer wrote, so every step is bounds checked and it never recurses.
 struct ControlMembers {
     private let bytes: [UInt8]
-    private var ranges: [String: Range<Int>] = [:]
+    private var ranges: [[UInt8]: Range<Int>] = [:]
 
     init?(_ bytes: [UInt8]) {
         self.bytes = bytes
@@ -206,7 +235,7 @@ struct ControlMembers {
                 guard at(index) == ControlCodec.colon else { return nil }
                 index = skipWhitespace(from: index + 1)
                 guard let valueEnd = endOfValue(from: index) else { return nil }
-                let known = ranges.updateValue(index..<valueEnd, forKey: String(decoding: name, as: UTF8.self))
+                let known = ranges.updateValue(index..<valueEnd, forKey: Array(name))
                 guard known == nil else { return nil }
                 index = skipWhitespace(from: valueEnd)
                 if at(index) == ControlCodec.comma {
@@ -221,17 +250,21 @@ struct ControlMembers {
         guard skipWhitespace(from: index) == bytes.count else { return nil }
     }
 
-    func has(_ name: String) -> Bool { ranges[name] != nil }
+    func has(_ name: String) -> Bool { range(name) != nil }
 
     /// The bytes of the member's value, whatever kind of value it is.
     func value(_ name: String) -> Data? {
-        ranges[name].map { Data(bytes[$0]) }
+        range(name).map { Data(bytes[$0]) }
     }
 
     /// The bytes of the member's value when it is an object.
     func object(_ name: String) -> Data? {
-        guard let range = ranges[name], bytes[range.lowerBound] == ControlCodec.openBrace else { return nil }
+        guard let range = range(name), bytes[range.lowerBound] == ControlCodec.openBrace else { return nil }
         return Data(bytes[range])
+    }
+
+    private func range(_ name: String) -> Range<Int>? {
+        ranges[Array(name.utf8)]
     }
 
     private func at(_ index: Int) -> UInt8? {
@@ -248,12 +281,35 @@ struct ControlMembers {
         return index
     }
 
-    /// The index after the closing quote of the string that opens at `start`.
+    private func isHexDigit(_ byte: UInt8?) -> Bool {
+        guard let byte else { return false }
+        return (0x30...0x39).contains(byte) || (0x41...0x46).contains(byte) || (0x61...0x66).contains(byte)
+    }
+
+    /// The index after the closing quote of the string that opens at `start`. Nil for
+    /// a string that does not end, has an escape JSON does not have, or holds a raw
+    /// byte below 0x20.
     private func endOfString(from start: Int) -> Int? {
         var index = start + 1
         while let byte = at(index) {
-            if byte == ControlCodec.quote { return index + 1 }
-            index += byte == ControlCodec.backslash ? 2 : 1
+            switch byte {
+            case ControlCodec.quote:
+                return index + 1
+            case ControlCodec.backslash:
+                guard let escape = at(index + 1) else { return nil }
+                if ControlCodec.simpleEscapes.contains(escape) {
+                    index += 2
+                } else if escape == ControlCodec.unicodeEscape,
+                          (2..<6).allSatisfy({ isHexDigit(at(index + $0)) }) {
+                    index += 6
+                } else {
+                    return nil
+                }
+            case ..<0x20:
+                return nil
+            default:
+                index += 1
+            }
         }
         return nil
     }
