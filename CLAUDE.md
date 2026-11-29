@@ -17,7 +17,8 @@ copied into two clients.
 
 What belongs here and what does not:
 
-- **Here: the controlling side.** `RemoteWorkspaceStore`, `RemoteWorkspacesController`,
+- **Here: the controlling side.** `WorkspaceStore`, `WorkspaceStoresController`, `ControlLink`,
+  `WebSocketControlLink`, `RemoteWorkspaceStore`, `RemoteWorkspacesController`,
   `TerminalStreamConnection`, `RemoteTerminalConnection`, `GridOwnership`,
   `RemoteSnapshotDecoder`, `RemoteEndpoints`, `RemoteConnection`, `RemoteConnectionsStore`,
   `SecretStore`, and the remote models. `RemoteTerminalConnection` is used by the iPadOS app

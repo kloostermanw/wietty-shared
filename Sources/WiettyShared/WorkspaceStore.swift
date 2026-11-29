@@ -13,8 +13,9 @@ public enum WorkspaceStoreState: Equatable, Sendable {
     /// No link could be had. The store tries again, except when no link can be made at
     /// all (an address that builds no URL).
     case unreachable
-    /// The server speaks another version of the control channel. The store does not
-    /// try again.
+    /// The server speaks another version of the control channel, or none. The store
+    /// does not try again. `server` is the version the server named in its `hello`, or 0
+    /// for a server that predates the channel: one that answers 404 to `GET /api/hello`.
     case incompatible(server: Int, client: Int)
 }
 
@@ -27,26 +28,37 @@ public enum WorkspaceStoreState: Equatable, Sendable {
 ///
 /// **State.** `workspaces` is replaced wholesale by every `workspaces` part and is not
 /// cleared when the link drops, so it is the last state the store was sent, and it is
-/// current only while `state` is `.connected`. `stop()` leaves `state` and `workspaces`
-/// as they were.
+/// current only while `state` is `.connected` and the store runs. `stop()` leaves
+/// `state` and `workspaces` as they were, so both are stale on a stopped store.
 ///
 /// **Requests.** The six actions are requests. Each returns what the server answered or
 /// throws a `ControlError`: the server's own, with its code and message, or one the
 /// store makes. Those are `timeout` (no answer within the request timeout),
 /// `connection-lost` (the link closed first, or there is none) and `invalid` (the
-/// request is too large to send, or the answer could not be read). A response arrives
+/// request could not be encoded or is too large to send, or the answer could not be
+/// read). A response arrives
 /// after the state the action produced, so `workspaces` is up to date when an action
-/// returns. Cancelling the task that awaits an action does not withdraw the request.
+/// returns. Cancelling the task that awaits an action does not withdraw the request:
+/// the action returns with the response, or throws when the request times out or the
+/// link closes.
 ///
 /// **A drop.** When the link closes while the store runs, the requests in flight fail,
 /// the store is `.connecting` at once and asks its probe why. 401 makes it
-/// `.unauthorized` for good. Anything else makes it `.unreachable`, and it tries again
-/// after the retry delay, for as long as it takes. A store with no probe (the local one)
-/// is `.unreachable` at once and tries again the same way.
+/// `.unauthorized` for good. 404 means a server that has no `GET /api/hello`, so one
+/// from before the control channel, and makes it `.incompatible(server: 0, client:)`
+/// for good. Anything else makes it `.unreachable`, and it tries again after the retry
+/// delay, for as long as it takes. A store with no probe (the local one) is
+/// `.unreachable` at once and tries again the same way.
 ///
 /// **A timeout closes the link.** A link has no ping, so a peer that vanished without
 /// closing is only noticed by a request that gets no answer. The store then lets go of
 /// the link and goes the way of a drop.
+///
+/// **The handshake has a deadline.** A link that has not made the store `.connected`
+/// within the request timeout of being made (no `hello` of the server, or no first
+/// `workspaces` part after it) is let go of too, and the store goes the way of a drop.
+/// A Mac that still serves the old control socket ends up `.incompatible` this way: it
+/// never says `hello`, and its probe answers 404.
 @MainActor @Observable
 public final class WorkspaceStore {
     public private(set) var state: WorkspaceStoreState = .connecting
@@ -57,6 +69,7 @@ public final class WorkspaceStore {
     @ObservationIgnored private let makeLink: @MainActor () -> (any ControlLink)?
     @ObservationIgnored private let probe: (@Sendable () async -> Int?)?
     @ObservationIgnored private let requestTimeout: Duration
+    @ObservationIgnored private let handshakeTimeout: Duration
     @ObservationIgnored private let retryDelay: Duration
     @ObservationIgnored private let sleep: @MainActor @Sendable (Duration) async throws -> Void
 
@@ -74,6 +87,8 @@ public final class WorkspaceStore {
     @ObservationIgnored private var inFlight: [Int: InFlight] = [:]
     /// The probe and the retry after a drop. Internal so a test can wait for its end.
     @ObservationIgnored private(set) var recovery: Task<Void, Never>?
+    /// The deadline of the current link's handshake. Internal for the same reason.
+    @ObservationIgnored private(set) var handshake: Task<Void, Never>?
 
     private struct InFlight {
         let continuation: CheckedContinuation<Data, any Error>
@@ -88,6 +103,7 @@ public final class WorkspaceStore {
     static let noConnection = ControlError(
         code: "connection-lost", message: "There is no connection to send the request over.")
     static let tooLarge = ControlError(code: "invalid", message: "The request is too large to send.")
+    static let notEncodable = ControlError(code: "invalid", message: "The request could not be encoded.")
     static let unreadableAnswer = ControlError(
         code: "invalid", message: "The answer to the request could not be read.")
 
@@ -118,19 +134,22 @@ public final class WorkspaceStore {
                   probe: { await Self.probeStatus(url: endpoints.hello) })
     }
 
-    /// Internal: `sleep` is how the store waits out a request's timeout and the retry
-    /// delay, so the tests can hold the clock. It runs on the main actor, and throws
-    /// when its task is cancelled.
+    /// Internal: `sleep` is how the store waits out a request's timeout, the handshake's
+    /// deadline and the retry delay, so the tests can hold the clock. It runs on the main
+    /// actor, and throws when its task is cancelled. `handshakeTimeout` is the request
+    /// timeout unless a test gives it a value of its own, to tell the two sleeps apart.
     init(connection: RemoteConnection?,
          makeLink: @escaping @MainActor () -> (any ControlLink)?,
          probe: (@Sendable () async -> Int?)?,
          requestTimeout: Duration,
+         handshakeTimeout: Duration? = nil,
          retryDelay: Duration,
          sleep: @escaping @MainActor @Sendable (Duration) async throws -> Void) {
         self.connection = connection
         self.makeLink = makeLink
         self.probe = probe
         self.requestTimeout = requestTimeout
+        self.handshakeTimeout = handshakeTimeout ?? requestTimeout
         self.retryDelay = retryDelay
         self.sleep = sleep
     }
@@ -191,6 +210,20 @@ public final class WorkspaceStore {
         }
         link.start()
         link.send(.hello(protocolVersion: ControlProtocol.version))
+
+        // A server that never says hello, or never sends its first state, would leave
+        // the store connecting for good with the link open.
+        let handshakeTimeout = handshakeTimeout
+        let sleep = sleep
+        handshake = Task { @MainActor [weak self] in
+            guard (try? await sleep(handshakeTimeout)) != nil else { return }
+            self?.handshakeTimedOut(of: generation)
+        }
+    }
+
+    private func handshakeTimedOut(of generation: Int) {
+        guard generation == self.generation, state != .connected else { return }
+        dropped()
     }
 
     /// Lets go of the current link, if there is one: what it still says changes nothing
@@ -200,6 +233,8 @@ public final class WorkspaceStore {
         let old = link
         link = nil
         greeted = false
+        handshake?.cancel()
+        handshake = nil
         let failed = inFlight.values
         inFlight = [:]
         old?.stop()
@@ -234,6 +269,8 @@ public final class WorkspaceStore {
                   let decoded = try? ControlJSON.decode([Workspace].self, from: value) else { return }
             if workspaces != decoded { workspaces = decoded }
             setState(.connected)
+            handshake?.cancel()
+            handshake = nil
         case .message(.response(let id, let outcome)):
             guard let request = inFlight.removeValue(forKey: id) else { return }
             request.timeout.cancel()
@@ -245,10 +282,11 @@ public final class WorkspaceStore {
         }
     }
 
-    /// The current link is gone, by its own `.closed` or because a request timed out.
+    /// The current link is gone: by its own `.closed`, because a request timed out, or
+    /// because its handshake did. Only ever called for the current link, and there is
+    /// one only while the store runs, so there is always something to recover.
     private func dropped() {
         releaseLink()
-        guard running else { return }
         recovery?.cancel()
         let generation = generation
         let probe = probe
@@ -262,12 +300,19 @@ public final class WorkspaceStore {
             if let probe {
                 let status = await probe()
                 guard let self, self.isCurrent(generation) else { return }
-                // A wrong token does not mend itself, so trying again would go on forever.
-                guard status != 401 else {
+                // A wrong token does not mend itself, and neither does a server with no
+                // `GET /api/hello`, which is one from before the control channel. Trying
+                // either again would go on forever.
+                switch status {
+                case 401:
                     self.setState(.unauthorized)
                     return
+                case 404:
+                    self.setState(.incompatible(server: 0, client: ControlProtocol.version))
+                    return
+                default:
+                    self.setState(.unreachable)
                 }
-                self.setState(.unreachable)
             }
             guard (try? await sleep(retryDelay)) != nil else { return }
             guard let self, self.isCurrent(generation) else { return }
@@ -321,7 +366,7 @@ public final class WorkspaceStore {
     }
 
     private static func encoded<Params: Encodable>(_ params: Params) throws -> Data {
-        guard let data = try? ControlJSON.encode(params) else { throw tooLarge }
+        guard let data = try? ControlJSON.encode(params) else { throw notEncodable }
         return data
     }
 

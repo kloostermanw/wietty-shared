@@ -12,12 +12,17 @@ import Testing
 /// afterwards. That nothing was scheduled is shown the same way: the store asks for its
 /// sleep on the main actor, within the job that decides to retry, so a retry that was
 /// decided on is on record by the time the test looks. A wait for something that never
-/// comes hangs, which the time limit turns into a failure.
+/// comes gives up after `TestWaiter.limit`, and the expectation after it fails. No test
+/// awaits the store directly: a request that is never answered would hang the run,
+/// since the time limit cannot end a task that waits on a continuation.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct WorkspaceStoreTests {
     static let timeout = Duration.seconds(7)
     static let retry = Duration.seconds(3)
+    /// Not the request timeout, as it is outside the tests, so that a test can tell the
+    /// sleep of a handshake's deadline from the sleep of a request's timeout.
+    static let handshake = Duration.seconds(11)
     static let version = ControlProtocol.version
 
     static let first = UUID(uuidString: "E621E1F8-C36C-495A-93FC-0C247A3E6E5F")!
@@ -27,16 +32,25 @@ struct WorkspaceStoreTests {
     @MainActor
     final class Harness {
         let links = TestLog<FakeControlLink>()
+        /// The sleeps of request timeouts and retry delays.
         let sleeps: ManualCalls<Duration, Bool>
-        let probes = ManualCalls<Void, Int?>()
+        /// The sleeps of handshake deadlines, one per link.
+        let handshakes: ManualCalls<Duration, Bool>
+        let probes: ManualCalls<Void, Int?>
         let store: WorkspaceStore
 
-        /// `linkable` false gives a store whose `makeLink` answers nil.
-        init(probe: Bool = true, linkable: Bool = true, sleepsHonourCancellation: Bool = true) {
+        /// `linkable` false gives a store whose `makeLink` answers nil. With
+        /// `honourCancellation` false the sleeps and the probe go on when their task is
+        /// cancelled and answer what the test answers, so that what stops the store from
+        /// acting on them is its own guard.
+        init(probe: Bool = true, linkable: Bool = true, honourCancellation: Bool = true) {
             let links = links
-            let sleeps = ManualCalls<Duration, Bool>(honoursCancellation: sleepsHonourCancellation)
+            let sleeps = ManualCalls<Duration, Bool>(honoursCancellation: honourCancellation)
+            let handshakes = ManualCalls<Duration, Bool>(honoursCancellation: honourCancellation)
+            let probes = ManualCalls<Void, Int?>(honoursCancellation: honourCancellation)
             self.sleeps = sleeps
-            let probes = probes
+            self.handshakes = handshakes
+            self.probes = probes
             let makeLink: @MainActor () -> (any ControlLink)? = {
                 guard linkable else { return nil }
                 let link = FakeControlLink()
@@ -48,10 +62,12 @@ struct WorkspaceStoreTests {
                 return status
             }
             let sleep: @MainActor @Sendable (Duration) async throws -> Void = { duration in
-                if await sleeps.call(duration) != true { throw CancellationError() }
+                let calls = duration == WorkspaceStoreTests.handshake ? handshakes : sleeps
+                if await calls.call(duration) != true { throw CancellationError() }
             }
             store = WorkspaceStore(connection: nil, makeLink: makeLink, probe: probe ? asked : nil,
                                    requestTimeout: WorkspaceStoreTests.timeout,
+                                   handshakeTimeout: WorkspaceStoreTests.handshake,
                                    retryDelay: WorkspaceStoreTests.retry, sleep: sleep)
         }
 
@@ -211,6 +227,102 @@ struct WorkspaceStoreTests {
         #expect(link.stops == 0)
     }
 
+    // MARK: The handshake's deadline
+
+    /// A server that never says hello (a Mac that still serves the old control socket
+    /// sends snapshots instead) must not leave the store connecting for good.
+    @Test func aLinkWithNoHelloByTheDeadlineIsTreatedAsDropped() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        link.deliverUnparsed(#"{"type":"snapshot","workspaces":[]}"#)
+        #expect(await h.handshakes.inputs.first(1) == [Self.handshake])
+        await link.settled()
+        #expect(h.store.state == .connecting)
+        #expect(link.stops == 0)
+
+        h.handshakes.answer(0, with: true)
+        _ = await h.probes.inputs.first(1)
+        #expect(link.stops == 1)
+        #expect(h.store.state == .connecting)
+        h.probes.answer(0, with: nil)
+        await until { h.store.state == .unreachable }
+        #expect(await h.sleeps.inputs.first(1) == [Self.retry])
+        h.sleeps.answer(0, with: true)
+        let second = try await h.link(2)
+        #expect(second.sent.all == [.hello(protocolVersion: Self.version)])
+        #expect(await h.handshakes.inputs.first(2).count == 2)
+    }
+
+    @Test func aLinkWithAHelloAndNoStateByTheDeadlineIsTreatedAsDropped() async throws {
+        let h = Harness(probe: false)
+        h.store.start()
+        let link = try await h.link()
+        link.deliver(.hello(protocolVersion: Self.version))
+        link.deliver(.state(part: "logs", value: Data("[]".utf8)))
+        _ = await h.handshakes.inputs.first(1)
+        await link.settled()
+        let store = h.store
+        let pending = Task { try await store.refreshGit() }
+        _ = await link.sent.first(2)
+
+        h.handshakes.answer(0, with: true)
+        #expect(await failure(of: pending) == WorkspaceStore.connectionLost)
+        #expect(link.stops == 1)
+        #expect(h.store.state == .unreachable)
+        #expect(await h.sleeps.inputs.first(2).last == Self.retry)
+    }
+
+    /// The first state ends the deadline. Here its sleep wakes all the same, and the
+    /// store's own guard is what keeps the link.
+    @Test func theDeadlineDoesNothingOnceTheStoreIsConnected() async throws {
+        let h = Harness(honourCancellation: false)
+        let link = try await h.connected()
+        _ = await h.handshakes.inputs.first(1)
+        #expect(h.handshakes.cancelled == [0])
+        #expect(h.store.handshake == nil)
+        h.handshakes.answer(0, with: true)
+        // A request and its answer after the wake: the link is still the store's.
+        let store = h.store
+        let pending = Task { try await store.refreshGit() }
+        _ = await link.sent.first(2)
+        link.deliver(Self.success(1))
+        try await value(of: pending)
+        #expect(link.stops == 0)
+        #expect(h.store.state == .connected)
+        #expect(h.probes.inputs.count == 0)
+    }
+
+    @Test func theDeadlineOfAnOldLinkDoesNothingToTheNewOne() async throws {
+        let h = Harness(honourCancellation: false)
+        h.store.start()
+        let old = try await h.link()
+        _ = await h.handshakes.inputs.first(1)
+        let deadline = try #require(h.store.handshake)
+        h.store.stop()
+        h.store.start()
+        let new = try await h.link(2)
+        h.handshakes.answer(0, with: true)
+        await deadline.value
+        #expect(old.stops == 1)
+        #expect(new.stops == 0)
+        #expect(h.store.state == .connecting)
+        #expect(h.probes.inputs.count == 0)
+        #expect(h.links.count == 2)
+    }
+
+    /// Outside the tests the deadline is the request timeout.
+    @Test func theDeadlineIsTheRequestTimeoutUnlessGivenItsOwn() async throws {
+        let sleeps = ManualCalls<Duration, Bool>()
+        let store = WorkspaceStore(connection: nil, makeLink: { FakeControlLink() }, probe: nil,
+                                   requestTimeout: Self.timeout, retryDelay: Self.retry,
+                                   sleep: { if await sleeps.call($0) != true { throw CancellationError() } })
+        store.start()
+        #expect(await sleeps.inputs.first(1) == [Self.timeout])
+        store.stop()
+        #expect(sleeps.cancelled == [0])
+    }
+
     // MARK: Another version
 
     /// The store names both versions, lets go of the link and stays as it is: the
@@ -248,8 +360,9 @@ struct WorkspaceStoreTests {
         _ = await link.sent.first(2)
         link.deliver(.hello(protocolVersion: Self.version + 1))
         await link.settled()
-        #expect(await failure(of: pending)?.code == "connection-lost")
-        await #expect(throws: WorkspaceStore.noConnection) { try await store.refreshGit() }
+        #expect(await failure(of: pending) == WorkspaceStore.connectionLost)
+        let later = Task { try await store.refreshGit() }
+        #expect(await failure(of: later) == WorkspaceStore.noConnection)
         #expect(h.store.state == .incompatible(server: Self.version + 1, client: Self.version))
     }
 
@@ -472,10 +585,13 @@ struct WorkspaceStoreTests {
 
     @Test func aRequestWithNoLinkFailsAtOnceAsConnectionLost() async throws {
         let h = Harness()
-        await #expect(throws: WorkspaceStore.noConnection) { try await h.store.refreshGit() }
+        let store = h.store
+        let early = Task { try await store.refreshGit() }
+        #expect(await failure(of: early) == WorkspaceStore.noConnection)
         _ = try await h.connected()
         h.store.stop()
-        await #expect(throws: WorkspaceStore.noConnection) { try await h.store.refreshGit() }
+        let late = Task { try await store.refreshGit() }
+        #expect(await failure(of: late) == WorkspaceStore.noConnection)
         #expect(h.sleeps.inputs.count == 0)
     }
 
@@ -484,20 +600,42 @@ struct WorkspaceStoreTests {
     @Test func aRequestAboveTheSizeLimitIsRefusedAndNotSent() async throws {
         let h = Harness()
         let link = try await h.connected()
+        let store = h.store
         let huge = Data(("{\"a\":\"" + String(repeating: "a", count: ControlProtocol.maxMessageSize) + "\"}").utf8)
-        await #expect(throws: WorkspaceStore.tooLarge) {
-            _ = try await h.store.request("terminal.open", params: huge)
-        }
+        let refused = Task { try await store.request("terminal.open", params: huge) }
+        #expect(await failure(of: refused) == WorkspaceStore.tooLarge)
         #expect(link.sent.count == 1)
         #expect(h.sleeps.inputs.count == 0)
         #expect(link.stops == 0)
 
         // The id it would have had was not used up.
-        let store = h.store
         let pending = Task { try await store.refreshGit() }
         #expect(await request(1, on: link, after: 2)?.method == "git.refresh")
         link.deliver(Self.success(1))
         try await value(of: pending)
+    }
+
+    /// The promise of the order: the server sends the state an action produced before
+    /// the action's response, so the first line after the action already sees it.
+    @Test func whenAnActionReturnsTheWorkspacesAlreadyHoldWhatItProduced() async throws {
+        let h = Harness()
+        let before = Workspace(id: Self.first, name: "demo", terminals: [])
+        let link = try await h.connected([before])
+        let opened = TerminalRow(id: Self.rowA, session: "gt:new", label: "zsh", kind: "terminal",
+                                 running: true, exited: false, needsAttention: false)
+        let after = Workspace(id: Self.first, name: "demo", terminals: [opened])
+        let store = h.store
+        let action = Task { @MainActor in
+            let result = try await store.openTerminal(in: Self.first, kind: "terminal")
+            return (result, store.workspaces)
+        }
+        _ = await link.sent.first(2)
+        #expect(h.store.workspaces == [before])
+        link.deliver(try Self.state([after]))
+        link.deliver(Self.success(1, #"{"terminal":"11111111-2222-3333-4444-555555555555","session":"gt:new"}"#))
+        let (result, seen) = try await value(of: action)
+        #expect(result == TerminalOpenResult(terminal: Self.rowA, session: "gt:new"))
+        #expect(seen == [after])
     }
 
     @Test func theErrorsTheStoreMakesAreSentencesWithTheirCodes() {
@@ -510,6 +648,8 @@ struct WorkspaceStoreTests {
                 == ControlError(code: "connection-lost", message: "There is no connection to send the request over."))
         #expect(WorkspaceStore.tooLarge
                 == ControlError(code: "invalid", message: "The request is too large to send."))
+        #expect(WorkspaceStore.notEncodable
+                == ControlError(code: "invalid", message: "The request could not be encoded."))
         #expect(WorkspaceStore.unreadableAnswer
                 == ControlError(code: "invalid", message: "The answer to the request could not be read."))
     }
@@ -551,7 +691,7 @@ struct WorkspaceStoreTests {
     /// A sleep that wakes although it was cancelled: the timeout of a request of the
     /// old link must not time out the request of the new link that has the same id.
     @Test func aTimeoutOfAnOldLinkDoesNotTimeOutARequestOfTheNewOne() async throws {
-        let h = Harness(sleepsHonourCancellation: false)
+        let h = Harness(honourCancellation: false)
         let old = try await h.connected()
         let store = h.store
         let lost = Task { try await store.refreshGit() }
@@ -611,9 +751,25 @@ struct WorkspaceStoreTests {
         #expect(h.store.workspaces == [a])
     }
 
+    /// 404 from the probe: the server has no `GET /api/hello`, so it is one from before
+    /// the control channel. It is incompatible, with 0 for the version it does not have.
+    @Test func afterADropAProbeOf404IsIncompatibleWithNoRetry() async throws {
+        let h = Harness()
+        let a = Self.workspace("a")
+        let link = try await h.connected([a])
+        link.close()
+        _ = await h.probes.inputs.first(1)
+        h.probes.answer(0, with: 404)
+        await until { h.store.state != .connecting }
+        #expect(h.store.state == .incompatible(server: 0, client: Self.version))
+        #expect(h.sleeps.inputs.count == 0)
+        #expect(h.links.count == 1)
+        #expect(h.store.workspaces == [a])
+    }
+
     /// Any other answer, and none, is unreachable, with a new attempt after the retry
     /// delay. The workspaces stay through it and the new link's state replaces them.
-    @Test(arguments: [nil, 200, 404, 500] as [Int?])
+    @Test(arguments: [nil, 200, 403, 500] as [Int?])
     func afterADropAnyOtherProbeIsUnreachableAndRetries(status: Int?) async throws {
         let h = Harness()
         let a = Self.workspace("a")
@@ -721,8 +877,10 @@ struct WorkspaceStoreTests {
         #expect(h.links.count == 1)
     }
 
+    /// The probe here goes on although its task was cancelled, and answers 401 after the
+    /// stop, so what keeps the answer out is the store's own guard.
     @Test func stopWhileTheProbeIsOutLeavesTheStateAndRetriesNothing() async throws {
-        let h = Harness()
+        let h = Harness(honourCancellation: false)
         let link = try await h.connected()
         link.close()
         _ = await h.probes.inputs.first(1)
@@ -733,6 +891,45 @@ struct WorkspaceStoreTests {
         #expect(h.store.state == .connecting)
         #expect(h.sleeps.inputs.count == 0)
         #expect(h.links.count == 1)
+    }
+
+    /// A probe of the old link that answers after a stop and a start says nothing about
+    /// the new link.
+    @Test func aProbeAnswerAfterStopAndStartDoesNotTouchTheNewLink() async throws {
+        let h = Harness(honourCancellation: false)
+        let old = try await h.connected()
+        old.close()
+        _ = await h.probes.inputs.first(1)
+        let recovery = try #require(h.store.recovery)
+        h.store.stop()
+        h.store.start()
+        let new = try await h.link(2)
+        h.probes.answer(0, with: 401)
+        await recovery.value
+        #expect(h.store.state == .connecting)
+        #expect(new.stops == 0)
+        #expect(h.sleeps.inputs.count == 0)
+        try await h.greet(new)
+        #expect(h.store.state == .connected)
+        #expect(h.links.count == 2)
+    }
+
+    /// A retry delay of the old link that ends after a stop and a start makes no second
+    /// link beside the one the start made.
+    @Test func aRetryDelayThatEndsAfterStopAndStartMakesNoSecondLink() async throws {
+        let h = Harness(probe: false, honourCancellation: false)
+        let old = try await h.connected()
+        old.close()
+        _ = await h.sleeps.inputs.first(1)
+        let recovery = try #require(h.store.recovery)
+        h.store.stop()
+        h.store.start()
+        let new = try await h.link(2)
+        h.sleeps.answer(0, with: true)
+        await recovery.value
+        #expect(h.links.count == 2)
+        #expect(new.stops == 0)
+        #expect(h.store.state == .connecting)
     }
 
     @Test func stopDuringTheRetryDelayMakesNoNewLink() async throws {
@@ -750,7 +947,7 @@ struct WorkspaceStoreTests {
 
     /// The same with a sleep that wakes although it was cancelled.
     @Test func aRetryDelayThatEndsAfterStopMakesNoNewLink() async throws {
-        let h = Harness(probe: false, sleepsHonourCancellation: false)
+        let h = Harness(probe: false, honourCancellation: false)
         let link = try await h.connected()
         link.close()
         _ = await h.sleeps.inputs.first(1)
@@ -916,6 +1113,34 @@ struct WorkspaceStoreTests {
     }
 
     // MARK: Observation
+
+    /// A value equal to the one the store holds is not assigned, so whoever observes is
+    /// not told: the same `workspaces` part again, and a state that stays `.connected`.
+    @Test func anEqualStateTellsNoObserver() async throws {
+        let h = Harness()
+        let a = Self.workspace("a", rows: [Self.row("one")])
+        let link = try await h.connected([a])
+        let changes = TestLog<String>()
+        withObservationTracking {
+            _ = h.store.state
+        } onChange: {
+            changes.append("state")
+        }
+        withObservationTracking {
+            _ = h.store.workspaces
+        } onChange: {
+            changes.append("workspaces")
+        }
+        link.deliver(try Self.state([a]))
+        link.deliver(.hello(protocolVersion: Self.version))
+        await link.settled()
+        #expect(changes.all.isEmpty)
+
+        // The trackers are still armed: a value that differs tells them.
+        link.deliver(try Self.state([]))
+        await link.settled()
+        #expect(changes.all == ["workspaces"])
+    }
 
     @Test func stateAndWorkspacesAreObserved() async throws {
         let h = Harness()

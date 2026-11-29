@@ -60,8 +60,10 @@ A few things are easy to get wrong because nothing in the type system enforces t
 The control channel (`WorkspaceStore`):
 
 - `workspaces` is the last state the store was sent, and it is current only while `state` is
-  `.connected`. A drop does not clear it and neither does `stop()`. Gate any UI that acts on
-  `workspaces` on `state`, or a Mac that is gone shows its terminals as live.
+  `.connected` on a store that runs. A drop does not clear it. `stop()` leaves both `state` and
+  `workspaces` as they were, so on a stopped store both are stale, also a `state` that still
+  reads `.connected`. Gate any UI that acts on `workspaces` on `state`, and do not show a store
+  you stopped, or a Mac that is gone shows its terminals as live.
 - Call `WorkspaceStoresController.sync()` once at launch and again after every add, edit, or
   remove of a connection. Nothing enforces this, and a missed call fails silently.
 - Every action is `async throws` and waits for the server's answer. It throws a `ControlError`:
@@ -70,6 +72,9 @@ The control channel (`WorkspaceStore`):
   `connection-lost` when the link closed first or there is none, and `invalid` for a request too
   large to send or an answer that could not be read. When an action returns, `workspaces`
   already holds the state the action produced.
+- Cancelling the task that awaits an action does not withdraw the request. The server still
+  carries it out, and the action returns with the response, or throws when the request times
+  out or the connection is lost.
 - A request that times out closes the connection. The link has no ping, so a Mac that vanished
   without closing is only noticed this way. Every other request in flight then fails with
   `connection-lost`, and the store connects again as after any drop.
@@ -80,6 +85,14 @@ The control channel (`WorkspaceStore`):
 - `.unauthorized` and `.incompatible(server:client:)` are final: the store does not try again
   until it is stopped and started, or replaced through `sync()` after the connection was edited.
   `.unreachable` is retried every 2 seconds, except for a connection whose address builds no URL.
+- After a drop the store asks `GET /api/hello` why. 401 is `.unauthorized`. 404 is
+  `.incompatible(server: 0, client:)`: the server has no such route, so it predates the control
+  channel, and 0 stands for the version it does not have. Otherwise `server` is the version the
+  server named in its `hello`. Anything else, and no answer, is `.unreachable`.
+- The handshake has a deadline. A connection that has not made the store `.connected` within
+  the request timeout (15 seconds) of being opened, because the server never said `hello` or
+  never sent its first `workspaces` part, is closed and handled as a drop. A Mac that still
+  serves the old control socket ends up `.incompatible` with `server: 0` this way.
 - A local store (one made with `makeLink` and no probe) cannot tell why its link dropped, so it is
   `.unreachable` at once and tries again after the retry delay.
 - Cancelling the task that reads `ControlLink.events` ends the stream without `.closed` and does
