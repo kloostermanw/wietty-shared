@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Observation
 @testable import WiettyShared
 
 @MainActor
@@ -48,6 +49,30 @@ import Foundation
 
         let reloaded = RemoteConnectionsStore(defaults: defaults, secretStore: secretStore)
         #expect(reloaded.connections.first?.token == "")
+    }
+
+    /// The store is `@Observable`: whoever read `connections` is told of each change.
+    @Test func everyChangeOfTheConnectionsIsObserved() {
+        let store = RemoteConnectionsStore(defaults: UserDefaults(suiteName: UUID().uuidString)!,
+                                          secretStore: InMemorySecretStore())
+        var connection = RemoteConnection(id: UUID(), name: "B", host: "1.2.3.4", port: 7434, token: "tok")
+        let changes = TestLog<String>()
+        func watch(_ name: String) {
+            withObservationTracking {
+                _ = store.connections
+            } onChange: {
+                changes.append(name)
+            }
+        }
+
+        watch("add")
+        store.add(connection)
+        watch("update")
+        connection.name = "B2"
+        store.update(connection)
+        watch("remove")
+        store.remove(id: connection.id)
+        #expect(changes.all == ["add", "update", "remove"])
     }
 
     @Test func updatingAnUnknownConnectionDoesNothing() {
