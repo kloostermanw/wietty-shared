@@ -60,7 +60,7 @@ public final class WebSocketControlLink: ControlLink, @unchecked Sendable {
     /// of the events is the order of the changes of `phase`, and none follows `.closed`.
     private var phase = Phase.idle
 
-    /// `url` is the control channel's address, from `RemoteEndpoints.controlChannel`.
+    /// `url` is the control channel's address, from `RemoteEndpoints.control`.
     /// Nothing is opened before `start()`.
     public convenience init(url: URL, session: URLSession = .shared) {
         self.init(transport: { Self.urlSessionTransport(url: url, session: session) })

@@ -9,11 +9,7 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 
 | Type | Responsibility |
 | --- | --- |
-| `RemoteWorkspace`, `RemoteSession`, `RemoteGit`, `RemoteChecks` | Remote native models, with no local filesystem notion |
-| `RemoteSnapshotDecoder` | Decodes a `/control` snapshot into those models, tolerantly |
-| `RemoteEndpoints` | Every URL one remote instance exposes |
-| `RemoteWorkspaceStore` | One instance's live state: the old `/control` socket, plus REST actions. Replaced by `WorkspaceStore` and removed once both apps have moved |
-| `RemoteWorkspacesController` | Maps saved connections to live `RemoteWorkspaceStore`s. Replaced by `WorkspaceStoresController` and removed with its store |
+| `RemoteEndpoints` | The URLs of one remote instance a client opens: the control channel, its probe (`GET /api/hello`) and a session's `/attach` stream |
 | `ControlMessage`, `ControlCodec`, `ControlProtocol`, `ControlError` | The control channel's messages (protocol version 1) and their WebSocket and Unix socket framings. Used by the server too |
 | `Workspace`, `TerminalRow`, `GitState`, `GitChecks` | The `workspaces` state part of the control channel |
 | `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
@@ -30,7 +26,7 @@ The protocol itself is documented in the macOS repo, at `docs/remote-access.md`.
 
 ## Requirements
 
-iOS 17, macOS 14. Nothing outside Foundation, Observation, Combine, and Security, so the package
+iOS 17, macOS 14. Nothing outside Foundation, Observation, and Security, so the package
 builds for either platform without conditionals.
 
 ## Tests
@@ -47,11 +43,6 @@ store through `WorkspaceStoresController.stores`, so no subview per store is nee
 `@State` or pass it as a plain property. `@ObservedObject`, `@StateObject` and `@EnvironmentObject`
 do not accept these types: `RemoteConnectionsStore` was an `ObservableObject` before 2.0.0, and a
 consumer that held it that way has to change.
-
-`RemoteWorkspaceStore` and `RemoteWorkspacesController` still conform to `ObservableObject`, as they
-did when the package supported iOS 16, and stay that way until they are removed. Nested
-`ObservableObject` changes do not propagate, so render each connection's UI from a subview that
-observes its own `RemoteWorkspaceStore`.
 
 ## Consuming this package
 
@@ -75,6 +66,12 @@ The control channel (`WorkspaceStore`):
 - Cancelling the task that awaits an action does not withdraw the request. The server still
   carries it out, and the action returns with the response, or throws when the request times
   out or the connection is lost.
+- Do not have more than 64 requests waiting on one store. The server handles one request of
+  a connection at a time, and at most 64 more may wait behind one whose handler suspends. One
+  more and the server closes the connection with no answer to any of them: every request in
+  flight throws `connection-lost` and the store connects again as after any drop. The store
+  does not cap or queue what it sends, so an action over many terminals at once has to
+  throttle its own calls.
 - A request that times out closes the connection. The link has no ping, so a Mac that vanished
   without closing is only noticed this way. Every other request in flight then fails with
   `connection-lost`, and the store connects again as after any drop.
@@ -98,28 +95,8 @@ The control channel (`WorkspaceStore`):
 - Cancelling the task that reads `ControlLink.events` ends the stream without `.closed` and does
   not close the link. Whoever owns a link closes it with `stop()`.
 
-The old control socket (`RemoteWorkspaceStore`) and the terminal stream:
+The terminal stream:
 
-- `workspaces` is only meaningful while `state == .connected`. `RemoteWorkspaceStore` does not
-  clear the last good snapshot on a drop, so a disconnected store still holds it indefinitely.
-  Gate any UI built from `workspaces` on `state`. The obvious implementation, a list bound
-  straight to `store.workspaces` with a status badge beside it, would show a dead remote's
-  sessions as live forever and let the user tap into an attach socket that ends immediately.
-- Call `RemoteWorkspacesController.sync()` once at launch and again after every add, edit, or
-  remove of a connection. Nothing enforces this, and a missed call fails silently: a newly added
-  connection's section never appears, or an edited connection keeps talking to its old address.
-- Attach to the session id `activate(refId:)` returns, not to the one the row already carried.
-  A row whose serving instance has no live session for it (never opened, or relaunched since)
-  gets a new session, and the id it had before is the dead one. Every other action on the store
-  is fire and forget because the next snapshot reconciles it a few hundred milliseconds later;
-  a click cannot wait that long without attaching to the wrong session, which is why this one
-  is `async` and answers.
-- `stopSession(sessionId:)` ends a session on the serving instance and keeps its row, where
-  `close(sessionId:)` removes the row as well. It is not `stop()`, which ends this store's own
-  connection. The call exists since 1.2.0 of this package. The route it posts to
-  (`POST /api/sessions/{sid}/stop`) is the server's, and exists since the Wietty for macOS that
-  serves it. An older serving instance answers 404, which shows up in
-  `lastActionError` as "Action failed (404).", the same as a session no row carries any more.
 - Handle every `TerminalEndReason`. `serverTooOld` means the Mac speaks an older protocol than
   this client and needs updating; `refused` carries the server's own code and message, worth
   showing as is. Reconnecting can help only after `connectionLost`; after `sessionEnded`,
@@ -156,7 +133,22 @@ The old control socket (`RemoteWorkspaceStore`) and the terminal stream:
   held claims and then the held input are written, before anything sent later. If the stream
   ends instead, they are discarded. Before `start()` and after an end, `send` and `claim` write
   and hold nothing.
-- Nested `ObservableObject` changes do not propagate. A view that only observes
-  `RemoteWorkspacesController` will not redraw when one of its stores changes. Render each
-  connection's UI from a subview that observes its own `RemoteWorkspaceStore` as an
-  `@ObservedObject`, or snapshots arriving on a socket will never redraw anything.
+
+## Removed in 2.0.0
+
+The client of the old control socket and of the REST actions is gone, because the Mac no longer
+serves them. A consumer that still names one of these has to move to the control channel:
+
+| Removed | Use instead |
+| --- | --- |
+| `RemoteWorkspaceStore`, `RemoteConnectionState` | `WorkspaceStore`, `WorkspaceStoreState` |
+| `RemoteWorkspacesController` | `WorkspaceStoresController` |
+| `RemoteWorkspace`, `RemoteSession`, `RemoteSessionKind` | `Workspace`, `TerminalRow` (its `kind` is a string) |
+| `RemoteGit`, `RemoteBase`, `RemoteChecks`, `RemoteChecksStatus` | `GitState`, `GitChecks` |
+| `RemoteSnapshotDecoder` | Nothing. The store decodes the `workspaces` part itself |
+| `RemoteEndpoints.workspaces`, `openTerminal(workspaceId:)`, `openClaude(workspaceId:)`, `activate(refId:)`, `restart(sessionId:)`, `stop(sessionId:)`, `close(sessionId:)` | The actions of `WorkspaceStore`, which name a row by its id |
+| `RemoteEndpoints.control` as the old socket's URL (no `protocol` in the query) | Nothing. `control` is now the control channel's URL |
+
+Renamed: `RemoteEndpoints.controlChannel` is `RemoteEndpoints.control`. The name is the one the
+old socket's URL had, so a caller of the old `control` still compiles and now gets the URL with
+`&protocol=1`. The package no longer imports Combine.

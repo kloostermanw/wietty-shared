@@ -42,6 +42,13 @@ public enum WorkspaceStoreState: Equatable, Sendable {
 /// the action returns with the response, or throws when the request times out or the
 /// link closes.
 ///
+/// **No more than 64 requests at once.** The server handles one request of a connection
+/// at a time, and at most 64 more may wait behind one whose handler suspends. One more
+/// and the server closes the connection with no answer to any of them, which the store
+/// sees as a drop. The store does not cap or queue what it sends, so a caller that
+/// starts many actions at once (one per terminal of a workspace, say) has to throttle
+/// them itself.
+///
 /// **A drop.** When the link closes while the store runs, the requests in flight fail,
 /// the store is `.connecting` at once and asks its probe why. 401 makes it
 /// `.unauthorized` for good. 404 means a server that has no `GET /api/hello`, so one
@@ -130,7 +137,7 @@ public final class WorkspaceStore {
     public convenience init(connection: RemoteConnection) {
         let endpoints = RemoteEndpoints(connection)
         self.init(connection: connection,
-                  makeLink: { endpoints.controlChannel.map { WebSocketControlLink(url: $0) } },
+                  makeLink: { endpoints.control.map { WebSocketControlLink(url: $0) } },
                   probe: { await Self.probeStatus(url: endpoints.hello) })
     }
 

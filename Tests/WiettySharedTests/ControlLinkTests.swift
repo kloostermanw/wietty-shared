@@ -108,7 +108,7 @@ struct ControlLinkTests {
     /// one `.closed` and finishes its stream. That it opened no socket on the way is not
     /// something this test sees: `nothingIsOpenedBeforeStart` shows that, on the seam.
     @Test func aLinkOfThePublicInitializerClosesWithoutEverStarting() async throws {
-        let url = try #require(RemoteEndpoints(host: "127.0.0.1", port: 1, token: Self.token).controlChannel)
+        let url = try #require(RemoteEndpoints(host: "127.0.0.1", port: 1, token: Self.token).control)
         let link = WebSocketControlLink(url: url)
         link.stop()
         #expect(await drained(link) == [.closed])
