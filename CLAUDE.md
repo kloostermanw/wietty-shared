@@ -18,12 +18,15 @@ copied into two clients.
 What belongs here and what does not:
 
 - **Here: the controlling side.** `WorkspaceStore`, `WorkspaceStoresController`, `ControlLink`,
-  `WebSocketControlLink`, `RemoteWorkspaceStore`, `RemoteWorkspacesController`,
-  `TerminalStreamConnection`, `RemoteTerminalConnection`, `GridOwnership`,
-  `RemoteSnapshotDecoder`, `RemoteEndpoints`, `RemoteConnection`, `RemoteConnectionsStore`,
-  `SecretStore`, and the remote models. `RemoteTerminalConnection` is used by the iPadOS app
-  only: the macOS app shows a terminal of another Mac through `TerminalStreamConnection` (its
-  `RemoteSocketLink`).
+  `WebSocketControlLink`, `TerminalStreamConnection`, `RemoteTerminalConnection`,
+  `GridOwnership`, `RemoteEndpoints`, `RemoteConnection`, `RemoteConnectionsStore` and
+  `SecretStore`. `RemoteTerminalConnection` is used by the iPadOS app only: the macOS app shows
+  a terminal of another Mac through `TerminalStreamConnection` (its `RemoteSocketLink`).
+- **Here, for both sides: the control channel's messages.** `ControlMessage`, `ControlCodec`,
+  `ControlProtocol`, `ControlError`, the methods with their params and results, and the models
+  of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`, `GitChecks`). The serving
+  side of the macOS app encodes with them and `WorkspaceStore` decodes with them, so a change
+  to these types changes the server as well as the clients.
 - **Here, for both sides: the stream's messages.** `StreamMessage`, `StreamProtocol`,
   `StreamCodec` and `StreamFrameReader`. The serving side of the macOS app (`WiettyCore`) links
   this package for them: `RemoteServer` speaks the WebSocket framing on `WS /attach`, and
@@ -61,23 +64,20 @@ name). Using the product name fails to resolve a scheme.
 ## Constraints that make this package shareable
 Breaking any of these turns a shared package back into two copies, so they are not preferences:
 
-- **Foundation, Observation, Combine, and Security only.** No AppKit, no UIKit, no SwiftUI. The
+- **Foundation, Observation, and Security only.** No AppKit, no UIKit, no SwiftUI. The
   package builds for either platform without conditionals, and importing a UI framework would end
   that.
 - **iOS 17 and macOS 14 minimums.** The `@Observable` macro (iOS 17) is available, and
-  `WorkspaceStore`, `WorkspaceStoresController` and `RemoteConnectionsStore` use it.
-  `RemoteWorkspaceStore` and `RemoteWorkspacesController` are still `ObservableObject` with
-  `@Published private(set)`, and stay so until they are removed.
-- **Nested `ObservableObject` changes do not propagate.** `RemoteWorkspacesController.stores` holds
-  stores, so a consumer observing only the controller never redraws on a snapshot. This is a
-  documented consumer obligation, not something the package can fix; see the README.
+  `WorkspaceStore`, `WorkspaceStoresController` and `RemoteConnectionsStore` use it. Nothing
+  here is an `ObservableObject` any more, so no type needs Combine.
 - **Version honestly.** Both apps pin a released tag. A breaking signature change needs a new minor
-  (as `onEnded` carrying a `TerminalEndReason` did in 0.2.0), not a patch.
+  (as `onEnded` carrying a `TerminalEndReason` did in 0.2.0), not a patch, and a removal needs a
+  new major (as 2.0.0 was for the client of the old control socket; the README lists what went).
 
 ## Documentation
 There is no `documentation/` folder here. `README.md` is the reference, and its "Consuming this
 package" section carries the rules a consumer cannot discover from the type system (gating
-`workspaces` on `state`, calling `sync()`, the nested observation trap). Keep that section in sync
+`workspaces` on `state`, calling `sync()`, no more than 64 requests at once). Keep that section in sync
 in the same change whenever behavior a consumer depends on changes.
 
 The sockets differ in what the tests cover:
@@ -90,12 +90,6 @@ The sockets differ in what the tests cover:
   `URLSessionWebSocketTask` itself over a live connection (one test only checks that the limit
   reaches a real, never resumed task). The macOS repo's `scripts/remote-surface-check.sh` runs
   this client against a real `RemoteServer` on 127.0.0.1.
-- **`RemoteWorkspaceStore` has none.** It opens its `/control` socket and its REST requests on
-  `URLSession.shared` directly. The tests cover the pure parts (applying a snapshot, the state
-  for a probe status, the action error for a result, the activation reply) and a URL that
-  cannot be built. The receive loop, its `task === self.socket` guard, the drop, the probe and
-  the reconnect after two seconds are verified by inspection, so a change to them needs manual
-  verification against a live server, in the macOS app, before publishing.
 - **`WebSocketControlLink` has the same seam, and `WorkspaceStore` one of its own.** The link's
   socket sits behind `WebSocketTransport` too, and `ControlLinkTests` drives it through the
   `FakeTransport`: opening, the message size limit in both directions, the order of the events,
