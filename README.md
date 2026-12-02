@@ -14,7 +14,8 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `Workspace`, `TerminalRow`, `GitState`, `GitChecks` | The `workspaces` state part of the control channel |
 | `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
 | `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
-| `WorkspaceStore` | One Mac's workspaces and the actions on their terminals, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
+| `ControlEvent`, `ProgramStatus`, `Agent` | What a server tells every connection as it happens (bell, notification, program status, attention cleared, show terminal), the status of a row's program, and one of the serving Mac's agents |
+| `WorkspaceStore` | One Mac's workspaces, agents and events and the actions on their terminals, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
 | `WorkspaceStoresController` | Maps saved connections to live `WorkspaceStore`s |
 | `StreamMessage`, `StreamCodec`, `StreamFrameReader` | The terminal stream's messages (protocol version 2) and their WebSocket and Unix socket framings. Used by the server too; the Unix socket framing only between the macOS app's server and its own pane |
 | `TerminalStreamConnection` | One session's `/attach` stream, in both directions, bound to no actor. Accepts messages up to `StreamProtocol.maxMessageSize` (64 MiB) |
@@ -92,6 +93,22 @@ The control channel (`WorkspaceStore`):
   serves the old control socket ends up `.incompatible` with `server: 0` this way.
 - A local store (one made with `makeLink` and no probe) cannot tell why its link dropped, so it is
   `.unreachable` at once and tries again after the retry delay.
+- `events` (2.1.0) is one `AsyncStream<ControlEvent>` per store, made once and finished when the
+  store is deinitialized, so it outlives links and reconnects. Give it one reader. It buffers
+  the newest 256 events while nobody reads, so a client that does not read it (the iPad) costs
+  nothing. An event is not state and a reconnect replays none: what is still open shows as
+  `needs_attention` and `status` on the rows. The server sends the state an event follows before
+  the event, so read `workspaces` when an event arrives, not what the event carries beyond its
+  row. An event of a name or value this version cannot read is skipped.
+- `agents` (2.1.0) is the serving Mac's agent list, replaced by every `agents` part and kept
+  across a drop. It may be empty against a Mac of 2.0.0, which sends none. Only the
+  `workspaces` part makes the store `.connected`, never `agents`.
+- `openTerminal(in:kind:agent:arguments:)` takes an agent and its arguments (nil arguments are
+  the agent's defaults, an empty string the bare command), and `rename(terminal:to:)`,
+  `send(terminal:text:)` and `clearAttention(terminal:)` are new. `send` throws `invalid` for
+  text that would not fit the 4 MiB message limit, and sends nothing.
+- 2.1.0 adds a case to `ControlMessage`, `event`, so a client that switches over `ControlMessage`
+  exhaustively must add it. Nothing public is removed, and a 2.0.0 client skips the frames.
 - Cancelling the task that reads `ControlLink.events` ends the stream without `.closed` and does
   not close the link. Whoever owns a link closes it with `stop()`.
 
