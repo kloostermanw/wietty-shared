@@ -282,7 +282,7 @@ public final class WorkspaceStore {
             guard let request = inFlight.removeValue(forKey: id) else { return }
             request.timeout.cancel()
             request.continuation.resume(with: outcome.mapError { $0 as any Error })
-        case .message(.request), .unparsed:
+        case .message(.request), .message(.event), .unparsed:
             break
         case .closed:
             dropped()

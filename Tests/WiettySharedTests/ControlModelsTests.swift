@@ -349,4 +349,145 @@ struct ControlModelsTests {
         #expect(ControlJSON.emptyObject == Data("{}".utf8))
         #expect(try ControlJSON.encode(Nothing()) == ControlJSON.emptyObject)
     }
+
+    // MARK: Step 2 additions
+
+    static let statusRow = #"""
+    {"id":"11111111-2222-3333-4444-555555555555","session":"s","label":"L","kind":"claude",
+     "running":true,"exited":false,"needs_attention":false,
+     "status":{"state":"blocked","kind":"question","progress":10,"app":"claude","title":"T","msg":"M"}}
+    """#
+
+    @Test func aRowWithAStatusDecodes() throws {
+        let row = try ControlJSON.decode(TerminalRow.self, from: Data(Self.statusRow.utf8))
+        #expect(row.status == ProgramStatus(state: .blocked, kind: .question, progress: 10,
+                                            app: "claude", title: "T", msg: "M"))
+        #expect(try ControlJSON.decode(TerminalRow.self, from: ControlJSON.encode(row)) == row)
+    }
+
+    @Test func aStatusThisClientCannotReadCostsTheGlyphAndNotThePart() throws {
+        for status in [#"{"state":"paused"}"#, #"{"state":"blocked","kind":"later"}"#, #"{}"#, "7"] {
+            let text = #"[{"id":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F","name":"w","terminals":[{"id":"11111111-2222-3333-4444-555555555555","session":"s","label":"L","kind":"terminal","running":false,"exited":false,"needs_attention":false,"status":\#(status)}]}]"#
+            let part = try Self.decodePart(text)
+            #expect(part.count == 1)
+            #expect(part[0].terminals.count == 1)
+            #expect(part[0].terminals[0].status == nil)
+            #expect(part[0].terminals[0].label == "L")
+        }
+    }
+
+    @Test func aMissingFieldOfARowStillFailsThePartWithAStatus() {
+        let text = #"[{"id":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F","name":"w","terminals":[{"id":"11111111-2222-3333-4444-555555555555","session":"s","kind":"terminal","running":false,"exited":false,"needs_attention":false,"status":{"state":"idle"}}]}]"#
+        #expect(throws: DecodingError.self) { _ = try Self.decodePart(text) }
+    }
+
+    @Test func aRowWithoutAStatusEncodesWithoutAStatusKey() throws {
+        let row = TerminalRow(id: Self.rowA, session: "s", label: "L", kind: "terminal", running: false,
+                              exited: false, needsAttention: false)
+        #expect(row.status == nil)
+        #expect(!(try Self.text(row)).contains("status"))
+        let withStatus = TerminalRow(id: Self.rowA, session: "s", label: "L", kind: "terminal", running: true,
+                                     exited: false, needsAttention: false,
+                                     status: ProgramStatus(state: .working, progress: 3))
+        #expect(try Self.text(withStatus).contains(#""status":{"progress":3,"state":"working"}"#))
+    }
+
+    @Test func theProgressIsNotClamped() throws {
+        let status = try ControlJSON.decode(ProgramStatus.self, from: Data(#"{"state":"working","progress":250}"#.utf8))
+        #expect(status.progress == 250)
+    }
+
+    @Test func theStepTwoMethodAndPartNames() {
+        #expect(ControlMethod.terminalRename == "terminal.rename")
+        #expect(ControlMethod.terminalSend == "terminal.send")
+        #expect(ControlMethod.terminalClearAttention == "terminal.clear_attention")
+        #expect(ControlPart.agents == "agents")
+    }
+
+    @Test func theStepTwoParamsOnTheWire() throws {
+        #expect(try Self.text(TerminalRenameParams(terminal: Self.rowA, name: "Build"))
+                == #"{"name":"Build","terminal":"11111111-2222-3333-4444-555555555555"}"#)
+        #expect(try Self.text(TerminalSendParams(terminal: Self.rowA, text: "ls\n"))
+                == #"{"terminal":"11111111-2222-3333-4444-555555555555","text":"ls\n"}"#)
+        #expect(try Self.text(TerminalOpenParams(workspace: Self.first, kind: "claude", agent: Self.second, arguments: ""))
+                == #"{"agent":"0B4E0C39-2F0B-4C6E-9B43-0E1D5B7A1C11","arguments":"","kind":"claude","workspace":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F"}"#)
+    }
+
+    @Test func terminalOpenWithoutAnAgentIsAsIn200() throws {
+        #expect(try Self.text(TerminalOpenParams(workspace: Self.first, kind: "claude"))
+                == #"{"kind":"claude","workspace":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F"}"#)
+    }
+
+    @Test func theStepTwoParamsReadFromLiteralText() throws {
+        func decode<T: Decodable>(_ type: T.Type, _ text: String) throws -> T {
+            try ControlJSON.decode(type, from: Data(text.utf8))
+        }
+        #expect(try decode(TerminalRenameParams.self, #"{"terminal":"11111111-2222-3333-4444-555555555555","name":"N"}"#)
+                == TerminalRenameParams(terminal: Self.rowA, name: "N"))
+        #expect(try decode(TerminalSendParams.self, #"{"terminal":"11111111-2222-3333-4444-555555555555","text":"x"}"#)
+                == TerminalSendParams(terminal: Self.rowA, text: "x"))
+        #expect(try decode(TerminalOpenParams.self, #"{"workspace":"e621e1f8-c36c-495a-93fc-0c247a3e6e5f","kind":"claude","agent":"0b4e0c39-2f0b-4c6e-9b43-0e1d5b7a1c11","arguments":"--x"}"#)
+                == TerminalOpenParams(workspace: Self.first, kind: "claude", agent: Self.second, arguments: "--x"))
+        #expect(try decode(TerminalOpenParams.self, #"{"workspace":"e621e1f8-c36c-495a-93fc-0c247a3e6e5f","kind":"terminal"}"#).agent == nil)
+        #expect(throws: DecodingError.self) { _ = try decode(TerminalSendParams.self, #"{"terminal":"11111111-2222-3333-4444-555555555555"}"#) }
+    }
+
+    @Test func aLiteralAgentsPartDecodes() throws {
+        let text = #"[{"id":"0B4E0C39-2F0B-4C6E-9B43-0E1D5B7A1C11","name":"Claude","command":"claude","default_arguments":"--continue"},{"id":"11111111-2222-3333-4444-555555555555","name":"Bare","command":"x","default_arguments":""}]"#
+        let agents = try ControlJSON.decode([Agent].self, from: Data(text.utf8))
+        #expect(agents == [Agent(id: Self.second, name: "Claude", command: "claude", defaultArguments: "--continue"),
+                           Agent(id: Self.rowA, name: "Bare", command: "x", defaultArguments: "")])
+        #expect(try ControlJSON.decode([Agent].self, from: ControlJSON.encode(agents)) == agents)
+        #expect(try Self.text(agents[0])
+                == #"{"command":"claude","default_arguments":"--continue","id":"0B4E0C39-2F0B-4C6E-9B43-0E1D5B7A1C11","name":"Claude"}"#)
+    }
+
+    /// The 2.0.0 `TerminalRow`, as it was.
+    struct TerminalRow200: Codable, Equatable {
+        var id: UUID
+        var session: String
+        var label: String
+        var kind: String
+        var running: Bool
+        var exited: Bool
+        var needsAttention: Bool
+        var jobName: String?
+    }
+
+    struct Workspace200: Codable, Equatable {
+        var id: UUID
+        var name: String
+        var terminals: [TerminalRow200]
+        var git: GitState?
+    }
+
+    /// A part of 2.1.0 read in the 2.0.0 shape, and a `workspaces` read that is never
+    /// handed the `agents` part.
+    @Test func aPartOf210ReadsInThe200Shape() throws {
+        let part = try ControlJSON.encode([Workspace(id: Self.first, name: "w", terminals: [
+            TerminalRow(id: Self.rowA, session: "s", label: "L", kind: "claude", running: true, exited: false,
+                        needsAttention: true, jobName: "node",
+                        status: ProgramStatus(state: .blocked, kind: .permission, progress: 1,
+                                              app: "a", title: "t", msg: "m")),
+            TerminalRow(id: Self.rowB, session: "", label: "T", kind: "terminal", running: false, exited: true,
+                        needsAttention: false),
+        ])])
+        let old = try ControlJSON.decode([Workspace200].self, from: part)
+        let new = try ControlJSON.decode([Workspace].self, from: part)
+        #expect(old.count == 1 && new.count == 1)
+        #expect(old[0].terminals.count == new[0].terminals.count)
+        for (o, n) in zip(old[0].terminals, new[0].terminals) {
+            #expect(o.id == n.id && o.session == n.session && o.label == n.label && o.kind == n.kind)
+            #expect(o.running == n.running && o.exited == n.exited)
+            #expect(o.needsAttention == n.needsAttention && o.jobName == n.jobName)
+        }
+        // The agents part is a list of something else; a store that reads `workspaces` only never decodes it.
+        let agents = try ControlJSON.encode([Agent(id: Self.second, name: "n", command: "c", defaultArguments: "")])
+        let text = ControlCodec.text(for: .state(part: ControlPart.agents, value: agents))
+        guard case .state(let name, _)? = ControlCodec.message(fromText: text) else {
+            Issue.record("an agents part must be a state message"); return
+        }
+        #expect(name != ControlPart.workspaces)
+        #expect((try? ControlJSON.decode([Workspace].self, from: agents)) == nil)
+    }
 }
