@@ -1160,4 +1160,256 @@ struct WorkspaceStoreTests {
         try await h.greet(link, [Self.workspace("a")])
         #expect(Set(changes.all) == ["state", "workspaces"])
     }
+
+    // MARK: Events, agents and the new requests
+
+    static let agentId = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+
+    static func agentsPart(_ agents: [Agent]) throws -> ControlMessage {
+        .state(part: ControlPart.agents, value: try ControlJSON.encode(agents))
+    }
+
+    static func agent(_ name: String) -> Agent {
+        Agent(id: UUID(), name: name, command: name.lowercased(), defaultArguments: "--x")
+    }
+
+    /// Reads the store's one stream into a log, for as long as the test runs.
+    func collect(_ store: WorkspaceStore) -> (log: TestLog<ControlEvent>, reader: Task<Void, Never>) {
+        let log = TestLog<ControlEvent>()
+        let events = store.events
+        let reader = Task { @MainActor in
+            for await event in events { log.append(event) }
+        }
+        return (log, reader)
+    }
+
+    @Test func anEventYieldsInOrderWithStateAroundIt() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let (log, reader) = collect(h.store)
+        defer { reader.cancel() }
+        let a = Self.workspace("a")
+        try link.arriveEvent(.bell(terminal: Self.rowA))
+        link.deliver(try Self.state([a]))
+        try link.arriveEvent(.attentionCleared(terminal: Self.rowA))
+        await link.settled()
+        #expect(await log.first(2) == [.bell(terminal: Self.rowA), .attentionCleared(terminal: Self.rowA)])
+        #expect(h.store.workspaces == [a])
+        #expect(h.store.state == .connected)
+    }
+
+    @Test func anEventBeforeHelloIsIgnored() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        let (log, reader) = collect(h.store)
+        defer { reader.cancel() }
+        try link.arriveEvent(.bell(terminal: Self.rowA))
+        try await h.greet(link)
+        let later = UUID()
+        try link.arriveEvent(.bell(terminal: later))
+        // The later event arrives after the first one was dealt with, so if the first had
+        // been taken it would be ahead of it.
+        #expect(await log.first(1) == [.bell(terminal: later)])
+    }
+
+    @Test func anUnknownEventNameOrValueIsIgnoredAndTheNextOneStillArrives() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let (log, reader) = collect(h.store)
+        defer { reader.cancel() }
+        link.deliver(.event(name: "later", value: ControlJSON.emptyObject))
+        link.deliver(.event(name: ControlEventName.bell, value: Data("7".utf8)))
+        try link.arriveEvent(.showTerminal(terminal: Self.rowA))
+        #expect(await log.first(1) == [.showTerminal(terminal: Self.rowA)])
+        await link.settled()
+        #expect(log.count == 1)
+        #expect(h.store.state == .connected)
+    }
+
+    @Test func anEventIsIgnoredByAStoreThatCannotReadIt() async throws {
+        // What a 2.0.0 link hands its store: a frame it cannot parse.
+        let h = Harness()
+        let a = Self.workspace("a")
+        let link = try await h.connected([a])
+        let text = ControlCodec.text(for: try ControlEvent.bell(terminal: Self.rowA).message())
+        link.deliverUnparsed(text)
+        await link.settled()
+        #expect(h.store.state == .connected)
+        #expect(h.store.workspaces == [a])
+        #expect(link.stops == 0)
+    }
+
+    @Test func aReconnectReplaysNoEvents() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let (log, reader) = collect(h.store)
+        defer { reader.cancel() }
+        try link.arriveEvent(.bell(terminal: Self.rowA))
+        #expect(await log.first(1).count == 1)
+        link.close()
+        #expect(await h.probes.inputs.first(1).count == 1)
+        h.probes.answer(0, with: 500)
+        #expect(await h.sleeps.inputs.first(1).count == 1)
+        h.sleeps.answer(0, with: true)
+        let second = try await h.link(2)
+        try await h.greet(second)
+        let next = UUID()
+        try second.arriveEvent(.bell(terminal: next))
+        // The same stream goes on across the link, and only what the new link said is on it.
+        #expect(await log.first(2) == [.bell(terminal: Self.rowA), .bell(terminal: next)])
+    }
+
+    @Test func theStreamBuffersTheNewest256EventsWhileNobodyReads() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let ids = (0..<300).map { UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", $0))! }
+        for id in ids { try link.arriveEvent(.bell(terminal: id)) }
+        await link.settled()
+        var iterator = h.store.events.makeAsyncIterator()
+        var read: [UUID] = []
+        for _ in 0..<256 {
+            if let event = await iterator.next() { read.append(event.terminal) }
+        }
+        #expect(read == Array(ids.suffix(256)))
+    }
+
+    @Test func theStreamFinishesWhenTheStoreIsGone() async throws {
+        var store: WorkspaceStore? = WorkspaceStore(connection: nil, makeLink: { nil }, probe: nil,
+                                                    requestTimeout: Self.timeout, retryDelay: Self.retry,
+                                                    sleep: { _ in throw CancellationError() })
+        let events = store!.events
+        store = nil
+        var iterator = events.makeAsyncIterator()
+        #expect(await iterator.next() == nil)
+    }
+
+    @Test func anAgentsPartReplacesTheAgentsAndIsKeptAcrossADrop() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        #expect(h.store.agents.isEmpty)
+        let one = [Self.agent("Claude"), Self.agent("Codex")]
+        link.deliver(try Self.agentsPart(one))
+        await link.settled()
+        #expect(h.store.agents == one)
+        let two = [Self.agent("Other")]
+        link.deliver(try Self.agentsPart(two))
+        await link.settled()
+        #expect(h.store.agents == two)
+        link.close()
+        await link.settled()
+        #expect(h.store.agents == two)
+    }
+
+    @Test func anAgentsPartBeforeHelloIsIgnored() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        link.deliver(try Self.agentsPart([Self.agent("Claude")]))
+        await link.settled()
+        #expect(h.store.agents.isEmpty)
+    }
+
+    @Test func anAgentsPartThatDoesNotDecodeIsIgnoredAndDoesNotConnect() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        link.deliver(.hello(protocolVersion: Self.version))
+        link.deliver(.state(part: ControlPart.agents, value: Data("7".utf8)))
+        await link.settled()
+        #expect(h.store.state == .connecting)
+        #expect(h.store.agents.isEmpty)
+
+        // A good part does not connect it either: only `workspaces` does.
+        let kept = [Self.agent("Claude")]
+        link.deliver(try Self.agentsPart(kept))
+        await link.settled()
+        #expect(h.store.state == .connecting)
+        #expect(h.store.agents == kept)
+        link.deliver(.state(part: ControlPart.agents, value: Data(#"[{"id":1}]"#.utf8)))
+        await link.settled()
+        #expect(h.store.agents == kept)
+    }
+
+    @Test func agentsAreObserved() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let changes = TestLog<String>()
+        withObservationTracking { _ = h.store.agents } onChange: { changes.append("agents") }
+        link.deliver(try Self.agentsPart([Self.agent("Claude")]))
+        await link.settled()
+        #expect(changes.all == ["agents"])
+    }
+
+    @Test func openingWithAnAgentSendsItsIdAndArgumentsAndReturnsTheResult() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let result = #"{"terminal":"11111111-2222-3333-4444-555555555555","session":"gt:new"}"#
+
+        let open = Task {
+            try await store.openTerminal(in: Self.first, kind: "claude", agent: Self.agentId, arguments: "--resume")
+        }
+        var sent = try #require(await request(1, on: link, after: 2))
+        #expect(sent.method == "terminal.open")
+        #expect(try ControlJSON.decode(TerminalOpenParams.self, from: Data(sent.params.utf8))
+                == TerminalOpenParams(workspace: Self.first, kind: "claude", agent: Self.agentId,
+                                      arguments: "--resume"))
+        link.deliver(Self.success(1, result))
+        #expect(try await value(of: open) == TerminalOpenResult(terminal: Self.rowA, session: "gt:new"))
+
+        // An empty string is the bare command and stays on the wire.
+        let bare = Task { try await store.openTerminal(in: Self.first, kind: "claude", agent: Self.agentId, arguments: "") }
+        sent = try #require(await request(2, on: link, after: 3))
+        #expect(sent.params.contains(#""arguments":"""#))
+        link.deliver(Self.success(2, result))
+        _ = try await value(of: bare)
+
+        // Without an agent neither key is sent.
+        let plain = Task { try await store.openTerminal(in: Self.first, kind: "terminal") }
+        sent = try #require(await request(3, on: link, after: 4))
+        #expect(sent.params == #"{"kind":"terminal","workspace":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F"}"#)
+        link.deliver(Self.success(3, result))
+        #expect(try await value(of: plain) == TerminalOpenResult(terminal: Self.rowA, session: "gt:new"))
+    }
+
+    @Test func renameSendAndClearAttentionSendTheirRequests() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+
+        let rename = Task { try await store.rename(terminal: Self.rowA, to: "build") }
+        var sent = try #require(await request(1, on: link, after: 2))
+        #expect(sent.method == "terminal.rename")
+        #expect(sent.params == #"{"name":"build","terminal":"11111111-2222-3333-4444-555555555555"}"#)
+        link.deliver(Self.success(1))
+        try await value(of: rename)
+
+        let send = Task { try await store.send(terminal: Self.rowA, text: "ls\n") }
+        sent = try #require(await request(2, on: link, after: 3))
+        #expect(sent.method == "terminal.send")
+        #expect(sent.params == #"{"terminal":"11111111-2222-3333-4444-555555555555","text":"ls\n"}"#)
+        link.deliver(Self.success(2))
+        try await value(of: send)
+
+        let clear = Task { try await store.clearAttention(terminal: Self.rowA) }
+        sent = try #require(await request(3, on: link, after: 4))
+        #expect(sent.method == "terminal.clear_attention")
+        #expect(sent.params == #"{"terminal":"11111111-2222-3333-4444-555555555555"}"#)
+        link.deliver(Self.success(3))
+        try await value(of: clear)
+        #expect(link.sent.count == 4)
+    }
+
+    @Test func aSendAboveTheSizeLimitIsRefusedAndNotSent() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let text = String(repeating: "a", count: ControlProtocol.maxMessageSize)
+        let refused = Task { try await store.send(terminal: Self.rowA, text: text) }
+        #expect(await failure(of: refused) == WorkspaceStore.tooLarge)
+        #expect(link.sent.count == 1)
+        #expect(h.sleeps.inputs.count == 0)
+        #expect(link.stops == 0)
+    }
 }

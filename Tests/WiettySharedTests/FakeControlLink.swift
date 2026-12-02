@@ -8,7 +8,7 @@ import Foundation
 /// stopped before it was started, or released without being stopped), the stream
 /// finishes after it, and nothing is delivered after it.
 ///
-/// A test plays the peer with `deliver`, `deliverUnparsed` and `close`, and reads what
+/// A test plays the peer with `deliver`, `arriveEvent`, `deliverUnparsed` and `close`, and reads what
 /// the owner sent from `sent`. `settled()` returns once the reader of `events` has dealt
 /// with everything delivered so far, so a test can show that an event changed nothing
 /// without waiting for time to pass.
@@ -67,6 +67,11 @@ final class FakeControlLink: ControlLink, @unchecked Sendable {
     func deliver(_ message: ControlMessage) {
         guard isOpen else { return }
         feed.push(.message(message))
+    }
+
+    /// An `event` message of the peer, written the way a server writes it.
+    func arriveEvent(_ event: ControlEvent) throws {
+        deliver(try event.message())
     }
 
     func deliverUnparsed(_ text: String) {
