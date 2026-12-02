@@ -63,6 +63,8 @@ public enum ControlCodec {
             return Array(#"{"type":"response","id":\#(id),"error":\#(members)}"#.utf8)
         case let .state(part, value):
             return Array(#"{"type":"state","part":\#(quoted(part)),"value":"#.utf8) + value + [closeBrace]
+        case let .event(name, value):
+            return Array(#"{"type":"event","name":\#(quoted(name)),"value":"#.utf8) + value + [closeBrace]
         }
     }
 
@@ -142,6 +144,9 @@ public enum ControlCodec {
         case .state(let part):
             guard let value = members.value("value") else { return nil }
             return .state(part: part, value: value)
+        case .event(let name):
+            guard let value = members.object("value") else { return nil }
+            return .event(name: name, value: value)
         case .unknown:
             return nil
         }
@@ -154,10 +159,11 @@ public enum ControlCodec {
         case request(id: Int, method: String)
         case response(id: Int, error: ControlError?)
         case state(part: String)
+        case event(name: String)
         case unknown
 
         private enum Key: String, CodingKey {
-            case type, `protocol`, id, method, error, part
+            case type, `protocol`, id, method, error, part, name
         }
 
         init(from decoder: Decoder) throws {
@@ -176,6 +182,8 @@ public enum ControlCodec {
                                     ? try container.decode(ControlError.self, forKey: .error) : nil)
             case "state":
                 self = .state(part: try container.decode(String.self, forKey: .part))
+            case "event":
+                self = .event(name: try container.decode(String.self, forKey: .name))
             default:
                 self = .unknown
             }

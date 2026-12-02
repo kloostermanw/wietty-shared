@@ -36,4 +36,8 @@ public enum ControlMessage: Equatable, Sendable {
     case response(id: Int, outcome: Result<Data, ControlError>)
     /// `value` is the whole part, any JSON value.
     case state(part: String, value: Data)
+    /// A thing that happened, server to client. `value` is a JSON object. An event is
+    /// not state: a client that connects later never gets the ones it missed. `name` is
+    /// any string, and `ControlEvent` reads the ones this version knows.
+    case event(name: String, value: Data)
 }
