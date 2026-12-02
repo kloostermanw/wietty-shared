@@ -107,8 +107,6 @@ The control channel (`WorkspaceStore`):
   the agent's defaults, an empty string the bare command), and `rename(terminal:to:)`,
   `send(terminal:text:)` and `clearAttention(terminal:)` are new. `send` throws `invalid` for
   text that would not fit the 4 MiB message limit, and sends nothing.
-- 2.1.0 adds a case to `ControlMessage`, `event`, so a client that switches over `ControlMessage`
-  exhaustively must add it. Nothing public is removed, and a 2.0.0 client skips the frames.
 - Cancelling the task that reads `ControlLink.events` ends the stream without `.closed` and does
   not close the link. Whoever owns a link closes it with `stop()`.
 
@@ -150,6 +148,26 @@ The terminal stream:
   held claims and then the held input are written, before anything sent later. If the stream
   ends instead, they are discarded. Before `start()` and after an end, `send` and `claim` write
   and hold nothing.
+
+## Added in 2.1.0
+
+Everything is an addition, and nothing public is removed. The control channel stays at protocol
+version 1, and a 2.0.0 client keeps working against a Mac that sends the new parts: it skips the
+frames and fields it does not know.
+
+- The `event` message and `ControlEvent`: what the server tells every connection as it happens
+  (bell, notification, program status, attention cleared, show terminal).
+- A row's `status`, of the type `ProgramStatus`.
+- The `agents` part and `Agent`: the serving Mac's agent list.
+- The methods `terminal.rename`, `terminal.send` and `terminal.clear_attention`, and
+  `terminal.open` with an agent and its arguments.
+- On `WorkspaceStore`: `agents`, `events`, and the four requests `rename(terminal:to:)`,
+  `send(terminal:text:)`, `clearAttention(terminal:)` and `openTerminal(in:kind:agent:arguments:)`.
+  The notes on them are under the control channel above.
+
+One change can break a build: `ControlMessage` has a new case, `event`, so a client that switches
+over `ControlMessage` exhaustively without a default must handle it. Code that only builds against
+the store, as the iPad app does, is unaffected.
 
 ## Removed in 2.0.0
 
