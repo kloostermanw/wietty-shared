@@ -31,7 +31,7 @@ public enum WorkspaceStoreState: Equatable, Sendable {
 /// current only while `state` is `.connected` and the store runs. `stop()` leaves
 /// `state` and `workspaces` as they were, so both are stale on a stopped store.
 ///
-/// **Requests.** The six actions are requests. Each returns what the server answered or
+/// **Requests.** The ten actions are requests. Each returns what the server answered or
 /// throws a `ControlError`: the server's own, with its code and message, or one the
 /// store makes. Those are `timeout` (no answer within the request timeout),
 /// `connection-lost` (the link closed first, or there is none) and `invalid` (the
@@ -70,6 +70,15 @@ public enum WorkspaceStoreState: Equatable, Sendable {
 public final class WorkspaceStore {
     public private(set) var state: WorkspaceStoreState = .connecting
     public private(set) var workspaces: [Workspace] = []
+    /// The serving Mac's agents, replaced wholesale by every `agents` part. Kept across a drop.
+    /// Empty against a Mac of 2.0.0, which sends none.
+    public private(set) var agents: [Agent] = []
+    /// Every event of the server, in order, for one reader. Made once per store and finished
+    /// when the store is deinitialized, so it outlives links and reconnects. Buffers the
+    /// newest 256 events while nobody reads. Events are not state: a reconnect replays none,
+    /// so read `workspaces` when one arrives, as the state it follows is already there.
+    @ObservationIgnored public let events: AsyncStream<ControlEvent>
+    @ObservationIgnored private let eventSink: AsyncStream<ControlEvent>.Continuation
     /// The connection this store was made for. Nil for a local store.
     public let connection: RemoteConnection?
 
@@ -159,6 +168,11 @@ public final class WorkspaceStore {
         self.handshakeTimeout = handshakeTimeout ?? requestTimeout
         self.retryDelay = retryDelay
         self.sleep = sleep
+        (events, eventSink) = AsyncStream.makeStream(of: ControlEvent.self, bufferingPolicy: .bufferingNewest(256))
+    }
+
+    deinit {
+        eventSink.finish()
     }
 
     /// The HTTP status of a GET, or nil when the host could not be reached or no URL
@@ -272,12 +286,24 @@ public final class WorkspaceStore {
                 setState(.incompatible(server: version, client: ControlProtocol.version))
             }
         case .message(.state(let part, let value)):
-            guard greeted, part == ControlPart.workspaces,
-                  let decoded = try? ControlJSON.decode([Workspace].self, from: value) else { return }
-            if workspaces != decoded { workspaces = decoded }
-            setState(.connected)
-            handshake?.cancel()
-            handshake = nil
+            guard greeted else { return }
+            switch part {
+            case ControlPart.workspaces:
+                guard let decoded = try? ControlJSON.decode([Workspace].self, from: value) else { return }
+                if workspaces != decoded { workspaces = decoded }
+                setState(.connected)
+                handshake?.cancel()
+                handshake = nil
+            case ControlPart.agents:
+                // Not a part that connects the store: only `workspaces` does.
+                guard let decoded = try? ControlJSON.decode([Agent].self, from: value) else { return }
+                if agents != decoded { agents = decoded }
+            default:
+                return
+            }
+        case .message(.event(let name, let value)):
+            guard greeted, let event = ControlEvent(name: name, value: value) else { return }
+            eventSink.yield(event)
         case .message(.response(let id, let outcome)):
             guard let request = inFlight.removeValue(forKey: id) else { return }
             request.timeout.cancel()
@@ -333,8 +359,31 @@ public final class WorkspaceStore {
 
     // MARK: Requests
 
-    public func openTerminal(in workspace: UUID, kind: String) async throws -> TerminalOpenResult {
-        try await call(ControlMethod.terminalOpen, TerminalOpenParams(workspace: workspace, kind: kind))
+    /// Opens a row. `agent` and `arguments` need `kind` to be `claude`: nil `arguments` is
+    /// the agent's defaults, an empty string its bare command.
+    public func openTerminal(in workspace: UUID, kind: String, agent: UUID? = nil,
+                             arguments: String? = nil) async throws -> TerminalOpenResult {
+        try await call(ControlMethod.terminalOpen,
+                       TerminalOpenParams(workspace: workspace, kind: kind, agent: agent, arguments: arguments))
+    }
+
+    /// Gives the row a name of its own, on the serving Mac.
+    public func rename(terminal: UUID, to name: String) async throws {
+        _ = try await request(ControlMethod.terminalRename,
+                              params: Self.encoded(TerminalRenameParams(terminal: terminal, name: name)))
+    }
+
+    /// Types `text` into the row's terminal. A request above the 4 MiB message limit throws
+    /// `invalid` and sends nothing.
+    public func send(terminal: UUID, text: String) async throws {
+        _ = try await request(ControlMethod.terminalSend,
+                              params: Self.encoded(TerminalSendParams(terminal: terminal, text: text)))
+    }
+
+    /// Clears the row's need for attention on the serving Mac.
+    public func clearAttention(terminal: UUID) async throws {
+        _ = try await request(ControlMethod.terminalClearAttention,
+                              params: Self.encoded(TerminalParams(terminal: terminal)))
     }
 
     /// Makes sure the row has a running session and answers with it. Attach to the

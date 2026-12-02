@@ -24,7 +24,8 @@ What belongs here and what does not:
   a terminal of another Mac through `TerminalStreamConnection` (its `RemoteSocketLink`).
 - **Here, for both sides: the control channel's messages.** `ControlMessage`, `ControlCodec`,
   `ControlProtocol`, `ControlError`, the methods with their params and results, and the models
-  of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`, `GitChecks`). The serving
+  of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`, `GitChecks`), the `agents`
+  part (`Agent`), the `event` messages (`ControlEvent`) and the row's `ProgramStatus`. The serving
   side of the macOS app encodes with them and `WorkspaceStore` decodes with them, so a change
   to these types changes the server as well as the clients.
 - **Here, for both sides: the stream's messages.** `StreamMessage`, `StreamProtocol`,

@@ -9,6 +9,9 @@ public enum ControlMethod {
     public static let terminalStop = "terminal.stop"
     public static let terminalClose = "terminal.close"
     public static let gitRefresh = "git.refresh"
+    public static let terminalRename = "terminal.rename"
+    public static let terminalSend = "terminal.send"
+    public static let terminalClearAttention = "terminal.clear_attention"
 }
 
 /// The params of `terminal.open`.
@@ -16,10 +19,39 @@ public struct TerminalOpenParams: Codable, Equatable, Sendable {
     public var workspace: UUID
     /// `terminal`, `claude`, or whatever else the serving Mac can open.
     public var kind: String
+    /// The agent to start, which needs `kind` to be `claude`. Left out when nil.
+    public var agent: UUID?
+    /// The agent's arguments. Nil means its defaults, an empty string the bare command.
+    /// Left out when nil.
+    public var arguments: String?
 
-    public init(workspace: UUID, kind: String) {
+    public init(workspace: UUID, kind: String, agent: UUID? = nil, arguments: String? = nil) {
         self.workspace = workspace
         self.kind = kind
+        self.agent = agent
+        self.arguments = arguments
+    }
+}
+
+/// The params of `terminal.rename`.
+public struct TerminalRenameParams: Codable, Equatable, Sendable {
+    public var terminal: UUID
+    public var name: String
+
+    public init(terminal: UUID, name: String) {
+        self.terminal = terminal
+        self.name = name
+    }
+}
+
+/// The params of `terminal.send`. The text is written as it is, no newline added.
+public struct TerminalSendParams: Codable, Equatable, Sendable {
+    public var terminal: UUID
+    public var text: String
+
+    public init(terminal: UUID, text: String) {
+        self.terminal = terminal
+        self.text = text
     }
 }
 
@@ -58,6 +90,49 @@ public struct SessionResult: Codable, Equatable, Sendable {
 public enum ControlPart {
     /// A list of `Workspace`, in sidebar order.
     public static let workspaces = "workspaces"
+    /// A list of `Agent`, in menu order.
+    public static let agents = "agents"
+}
+
+/// One of the serving Mac's agent definitions. An agent runs on the Mac that starts it.
+public struct Agent: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var command: String
+    public var defaultArguments: String
+
+    public init(id: UUID, name: String, command: String, defaultArguments: String) {
+        self.id = id
+        self.name = name
+        self.command = command
+        self.defaultArguments = defaultArguments
+    }
+}
+
+/// The summary a row draws: the most urgent record of the row's program status. The
+/// package does not clamp `progress`.
+public struct ProgramStatus: Codable, Equatable, Sendable {
+    public enum State: String, Codable, Sendable { case idle, working, done, blocked, error }
+    public enum Kind: String, Codable, Sendable { case permission, question, auth }
+
+    public var state: State
+    /// Only a blocked status has one.
+    public var kind: Kind?
+    /// Absent unless the server sent it.
+    public var progress: Int?
+    public var app: String?
+    public var title: String?
+    public var msg: String?
+
+    public init(state: State, kind: Kind? = nil, progress: Int? = nil,
+                app: String? = nil, title: String? = nil, msg: String? = nil) {
+        self.state = state
+        self.kind = kind
+        self.progress = progress
+        self.app = app
+        self.title = title
+        self.msg = msg
+    }
 }
 
 // Every field that is not optional is always on the wire, and one that is missing
@@ -95,9 +170,12 @@ public struct TerminalRow: Codable, Equatable, Identifiable, Sendable {
     public var needsAttention: Bool
     /// Nil when unknown.
     public var jobName: String?
+    /// Nil when the row has none, and when the serving Mac sent one this client cannot read.
+    public var status: ProgramStatus?
 
     public init(id: UUID, session: String, label: String, kind: String, running: Bool,
-                exited: Bool, needsAttention: Bool, jobName: String? = nil) {
+                exited: Bool, needsAttention: Bool, jobName: String? = nil,
+                status: ProgramStatus? = nil) {
         self.id = id
         self.session = session
         self.label = label
@@ -106,6 +184,27 @@ public struct TerminalRow: Codable, Equatable, Identifiable, Sendable {
         self.exited = exited
         self.needsAttention = needsAttention
         self.jobName = jobName
+        self.status = status
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, session, label, kind, running, exited, needsAttention, jobName, status
+    }
+
+    /// Written by hand for `status` only, which is read with `try?`: a `state` or `kind`
+    /// of a later server costs the glyph and not the part. Every other field is read as
+    /// the synthesized decoder would, and a missing one fails the part.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        session = try container.decode(String.self, forKey: .session)
+        label = try container.decode(String.self, forKey: .label)
+        kind = try container.decode(String.self, forKey: .kind)
+        running = try container.decode(Bool.self, forKey: .running)
+        exited = try container.decode(Bool.self, forKey: .exited)
+        needsAttention = try container.decode(Bool.self, forKey: .needsAttention)
+        jobName = try container.decodeIfPresent(String.self, forKey: .jobName)
+        status = try? container.decodeIfPresent(ProgramStatus.self, forKey: .status)
     }
 }
 

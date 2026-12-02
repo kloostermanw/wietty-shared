@@ -22,6 +22,8 @@ struct ControlCodecTests {
         .state(part: "later", value: json("12.5")),
         .state(part: "later", value: json(#""a string""#)),
         .state(part: "later", value: json("true")),
+        .event(name: "bell", value: json(#"{"terminal":"11111111-2222-3333-4444-555555555555"}"#)),
+        .event(name: "later", value: json("{}")),
     ]
 
     // MARK: Round trips
@@ -395,5 +397,21 @@ struct ControlCodecTests {
     @Test func theProtocolNumbers() {
         #expect(ControlProtocol.version == 1)
         #expect(ControlProtocol.maxMessageSize == 4_194_304)
+    }
+
+    // MARK: The event message
+
+    @Test func theEventShape() {
+        let message = ControlMessage.event(name: "bell", value: Self.json(#"{"terminal":"x"}"#))
+        #expect(ControlCodec.text(for: message) == #"{"type":"event","name":"bell","value":{"terminal":"x"}}"#)
+        #expect(ControlCodec.message(fromText: #"{"type":"event","name":"bell","value":{"terminal":"x"}}"#) == message)
+    }
+
+    @Test func anEventWhoseValueIsNoObjectIsNoMessage() {
+        #expect(ControlCodec.message(fromText: #"{"type":"event","name":"bell","value":7}"#) == nil)
+        #expect(ControlCodec.message(fromText: #"{"type":"event","name":"bell","value":[]}"#) == nil)
+        #expect(ControlCodec.message(fromText: #"{"type":"event","name":"bell"}"#) == nil)
+        #expect(ControlCodec.message(fromText: #"{"type":"event","value":{}}"#) == nil)
+        #expect(ControlCodec.message(fromText: #"{"type":"event","name":3,"value":{}}"#) == nil)
     }
 }
