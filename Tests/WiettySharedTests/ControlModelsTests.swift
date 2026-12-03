@@ -147,9 +147,11 @@ struct ControlModelsTests {
             + #""issue_url":"https://github.com/example/wietty/issues/84","pr_number":91,"#
             + #""pr_url":"https://github.com/example/wietty/pull/91","uncommitted":4,"#
             + #""upstream_ref":"origin/feature/control-channel"}"#
-        let expected = #"[{"git":"# + git + #","id":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F","name":"wietty","#
+        let expected = #"[{"collapsed":false,"custom_name":false,"git":"# + git
+            + #","id":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F","name":"wietty","path":"","#
             + #""terminals":["# + rows + #"]},"#
-            + #"{"id":"0B4E0C39-2F0B-4C6E-9B43-0E1D5B7A1C11","name":"notes","terminals":[]}]"#
+            + #"{"collapsed":false,"custom_name":false,"id":"0B4E0C39-2F0B-4C6E-9B43-0E1D5B7A1C11","#
+            + #""name":"notes","path":"","terminals":[]}]"#
         let encoded = try ControlJSON.encode(Self.literalValue)
         #expect(String(decoding: encoded, as: UTF8.self) == expected)
     }
@@ -489,5 +491,58 @@ struct ControlModelsTests {
         }
         #expect(name != ControlPart.workspaces)
         #expect((try? ControlJSON.decode([Workspace].self, from: agents)) == nil)
+    }
+}
+
+struct WorkspaceManagementFieldsTests {
+    static let id = UUID(uuidString: "E621E1F8-C36C-495A-93FC-0C247A3E6E5F")!
+    static let group = UUID(uuidString: "0B4E0C39-2F0B-4C6E-9B43-0E1D5B7A1C11")!
+
+    @Test func aWorkspaceOfTwoPointOneDecodesWithTheDefaults() throws {
+        let data = Data(#"[{"id":"\#(Self.id.uuidString)","name":"w","terminals":[]}]"#.utf8)
+        let workspaces = try ControlJSON.decode([Workspace].self, from: data)
+        #expect(workspaces == [Workspace(id: Self.id, name: "w", terminals: [])])
+        #expect(workspaces[0].path == "")
+        #expect(workspaces[0].group == nil)
+        #expect(workspaces[0].collapsed == false)
+        #expect(workspaces[0].customName == false)
+    }
+
+    @Test func aWorkspaceWithTheNewKeysDecodesThem() throws {
+        let data = Data("""
+        {"id":"\(Self.id.uuidString)","name":"w","terminals":[],"path":"/Users/x/w",
+         "group":"\(Self.group.uuidString)","collapsed":true,"custom_name":true}
+        """.utf8)
+        let workspace = try ControlJSON.decode(Workspace.self, from: data)
+        #expect(workspace.path == "/Users/x/w")
+        #expect(workspace.group == Self.group)
+        #expect(workspace.collapsed)
+        #expect(workspace.customName)
+    }
+
+    @Test func theEncoderWritesCollapsedAndCustomNameAlsoWhenFalse() throws {
+        let data = try ControlJSON.encode(Workspace(id: Self.id, name: "w", terminals: []))
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["collapsed"] as? Bool == false)
+        #expect(object["custom_name"] as? Bool == false)
+        #expect(object["path"] as? String == "")
+        #expect(object["group"] == nil)
+    }
+
+    @Test func aWorkspaceRoundTripsWithAllEightFields() throws {
+        let workspace = Workspace(id: Self.id, name: "w", terminals: [], path: "/p",
+                                  group: Self.group, collapsed: true, customName: true)
+        let data = try ControlJSON.encode([workspace])
+        #expect(try ControlJSON.decode([Workspace].self, from: data) == [workspace])
+    }
+
+    @Test func anUnknownExtraKeyStillDecodes() throws {
+        let data = Data(#"[{"id":"\#(Self.id.uuidString)","name":"w","terminals":[],"later":{"x":1}}]"#.utf8)
+        #expect(try ControlJSON.decode([Workspace].self, from: data).count == 1)
+    }
+
+    @Test func aMissingOldFieldStillFailsThePart() {
+        let data = Data(#"[{"id":"\#(Self.id.uuidString)","terminals":[]}]"#.utf8)
+        #expect(throws: (any Error).self) { try ControlJSON.decode([Workspace].self, from: data) }
     }
 }
