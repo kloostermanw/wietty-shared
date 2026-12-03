@@ -16,6 +16,7 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
 | `ControlEvent`, `ProgramStatus`, `Agent` | What a server tells every connection as it happens (bell, notification, program status, attention cleared, show terminal), the status of a row's program, and one of the serving Mac's agents |
 | `WorkspaceStore` | One Mac's workspaces, agents and events and the actions on their terminals, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
+| `DirectoryBrowserModel` | What a folder picker needs to browse the serving Mac's folders and add one as a workspace (2.2.0), with no view in it |
 | `WorkspaceStoresController` | Maps saved connections to live `WorkspaceStore`s |
 | `StreamMessage`, `StreamCodec`, `StreamFrameReader` | The terminal stream's messages (protocol version 2) and their WebSocket and Unix socket framings. Used by the server too; the Unix socket framing only between the macOS app's server and its own pane |
 | `TerminalStreamConnection` | One session's `/attach` stream, in both directions, bound to no actor. Accepts messages up to `StreamProtocol.maxMessageSize` (64 MiB) |
@@ -107,6 +108,17 @@ The control channel (`WorkspaceStore`):
   the agent's defaults, an empty string the bare command), and `rename(terminal:to:)`,
   `send(terminal:text:)` and `clearAttention(terminal:)` are new. `send` throws `invalid` for
   text that would not fit the 4 MiB message limit, and sends nothing.
+- `groups` (2.2.0) is the `groups` part: the groups in the server's order and the selected one
+  (`nil` is All). It is nil until a part arrives, replaced by every part, and kept across a drop
+  and a reconnect, as `agents` is. Only the `workspaces` part makes the store `.connected`.
+- `supportsManagement` (2.2.0) is true once a `groups` part has arrived, which only a server of
+  2.2.0 or later sends. Offer nothing that adds, deletes, renames, moves or groups a workspace, or
+  that browses folders, unless it is true. A 2.1.0 server answers those requests with
+  `unknown-method`, and its rows decode with `path` empty, `group` nil, `collapsed` false and
+  `customName` false. A client that asks anyway handles the `ControlError` like any other.
+- A management request throws a `ControlError` with the server's own words. Do not look for the
+  path or the name you sent in the message: the server does not quote them, except that `fs.list`
+  may name the folder it was asked for.
 - Cancelling the task that reads `ControlLink.events` ends the stream without `.closed` and does
   not close the link. Whoever owns a link closes it with `stop()`.
 
@@ -168,6 +180,45 @@ frames and fields it does not know.
 One change can break a build: `ControlMessage` has a new case, `event`, so a client that switches
 over `ControlMessage` exhaustively without a default must handle it. Code that only builds against
 the store, as the iPad app does, is unaffected.
+
+## Added in 2.2.0
+
+Everything is an addition, and nothing public is removed. The control channel stays at protocol
+version 1. A 2.1.0 client decodes a 2.2.0 server's state, skipping the part and the fields it does
+not know, and a 2.2.0 client decodes a 2.1.0 server's state, with the defaults below.
+
+- Twelve methods, with their params and results: `workspace.create`, `workspace.delete`,
+  `workspace.rename`, `workspace.move`, `workspace.set_collapsed`, `workspace.set_group`,
+  `group.create`, `group.rename`, `group.delete`, `group.move`, `group.select` and `fs.list`.
+  A nil optional param is left out on the wire, and it means something: a rename with no `name`
+  resets the name, a move with no `before` moves to the end, a `set_group` with no `group` removes
+  the workspace from its group, and a `group.select` with no `group` selects All. `workspace.create`
+  and `fs.list` take a leading `~`, which the server expands.
+- The `groups` part: `GroupList` holds the `GroupItem`s in the server's order and the selected
+  group's id (`nil` is All).
+- Four fields on `Workspace`: `path` (the folder on the serving Mac), `group` (the group's id),
+  `collapsed` and `customName` (the name was set by a rename). Against a 2.1.0 server, which sends
+  none of them, they read `""`, `nil`, `false` and `false`. On the wire `customName` is
+  `custom_name`, because `ControlJSON` writes snake case keys.
+- On `WorkspaceStore`: `groups`, `supportsManagement`, and the twelve requests
+  `createWorkspace(at:)`, `deleteWorkspace(_:)`, `renameWorkspace(_:to:)`,
+  `moveWorkspace(_:before:)`, `setCollapsed(_:_:)`, `setGroup(of:to:)`, `createGroup(named:)`,
+  `renameGroup(_:to:)`, `deleteGroup(_:)`, `moveGroup(_:before:)`, `selectGroup(_:)` and
+  `listDirectory(_:hidden:)`. The two creates answer with the new id, and `listDirectory`
+  with a `DirectoryListing` of the folders (`DirectoryEntry`: its name, whether it holds a `.git`
+  or a `wietty.json`, and the workspace already at that path).
+- `DirectoryBrowserModel`, for both apps' folder pickers. It holds the `listing`, the last
+  `error` (the server's message, cleared by the next call that succeeds), `loading`, the
+  `selection` (an entry's name, or nil for the folder itself), the `typedPath` of the path field
+  and `showsHidden` (a change lists the folder again). `start()`, `open(_:)`, `enter(_:)`, `up()`
+  and `goToTyped()` list; `add()` creates a workspace at `target` (the selected entry, else the
+  listed folder) and answers with its id, or sets `error` and answers nil. `canAdd` is false while
+  loading, with no listing, and for a folder the listings seen so far showed as a workspace.
+  An answer to a listing that comes after a later one was asked for is dropped. The model is
+  made with two closures, or with `init(store:)`, which wires them to `listDirectory(_:hidden:)`
+  and `createWorkspace(at:)`. It is `@MainActor` and imports no UI framework.
+
+Nothing breaks a build: no case was added to an existing enum.
 
 ## Removed in 2.0.0
 
