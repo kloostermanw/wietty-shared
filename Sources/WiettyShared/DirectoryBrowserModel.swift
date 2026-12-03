@@ -20,7 +20,15 @@ public final class DirectoryBrowserModel {
     /// A change lists the current folder again.
     public var showsHidden = false {
         didSet {
-            guard showsHidden != oldValue, let path = listing?.path else { return }
+            guard showsHidden != oldValue else { return }
+            let path: String?
+            if let requested {
+                path = requested
+            } else if let listing {
+                path = listing.path
+            } else {
+                return
+            }
             Task { await load(path) }
         }
     }
@@ -32,18 +40,24 @@ public final class DirectoryBrowserModel {
         return Self.join(listing.path, selection)
     }
 
-    /// False while loading, with no listing, or when the target is already a workspace.
+    /// False while loading or adding, with no listing, when the selection names no entry of
+    /// the listing, or when the target is already a workspace (including one this model added).
     public var canAdd: Bool {
-        guard !loading, let listing, let target else { return false }
+        guard !loading, !adding, let listing, let target else { return false }
         if let selection {
-            return listing.entries.first { $0.name == selection }?.workspace == nil
+            guard let entry = listing.entries.first(where: { $0.name == selection }) else { return false }
+            return !(foldersWithAWorkspace[target] ?? (entry.workspace != nil))
         }
         return !(foldersWithAWorkspace[target] ?? false)
     }
 
     private let list: @MainActor (String?, Bool) async throws -> DirectoryListing
     private let create: @MainActor (String) async throws -> UUID
-    private var generation = 0
+    @ObservationIgnored private var generation = 0
+    /// The path of the latest listing asked for (nil inside is the server's home), so a
+    /// change of `showsHidden` lists the folder being gone to, not the one shown.
+    @ObservationIgnored private var requested: String??
+    private var adding = false
     /// Whether a folder is a workspace, as the listings seen so far said of it. The server
     /// answers for a folder never listed as an entry, and refuses a workspace twice.
     private var foldersWithAWorkspace: [String: Bool] = [:]
@@ -81,15 +95,19 @@ public final class DirectoryBrowserModel {
 
     /// Lists the folder in the path field.
     public func goToTyped() async {
-        guard !typedPath.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        await load(typedPath)
+        let path = typedPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else { return }
+        await load(path)
     }
 
     /// Creates a workspace at `target`. On failure sets `error` and returns nil.
     public func add() async -> UUID? {
         guard canAdd, let target else { return nil }
+        adding = true
+        defer { adding = false }
         do {
             let id = try await create(target)
+            foldersWithAWorkspace[target] = true
             error = nil
             return id
         } catch {
@@ -100,6 +118,7 @@ public final class DirectoryBrowserModel {
 
     private func load(_ path: String?) async {
         generation += 1
+        requested = .some(path)
         let mine = generation
         loading = true
         do {
