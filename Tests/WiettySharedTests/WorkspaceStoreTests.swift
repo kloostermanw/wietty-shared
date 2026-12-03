@@ -1412,4 +1412,255 @@ struct WorkspaceStoreTests {
         #expect(h.sleeps.inputs.count == 0)
         #expect(link.stops == 0)
     }
+
+    // MARK: Workspace and group management
+
+    nonisolated static let groupA = UUID(uuidString: "AAAAAAAA-0000-0000-0000-000000000001")!
+    nonisolated static let groupB = UUID(uuidString: "BBBBBBBB-0000-0000-0000-000000000002")!
+    nonisolated static let rowAJSON = #""11111111-2222-3333-4444-555555555555""#
+    nonisolated static let groupAJSON = #""AAAAAAAA-0000-0000-0000-000000000001""#
+    nonisolated static let groupBJSON = #""BBBBBBBB-0000-0000-0000-000000000002""#
+
+    static func groupsPart(_ list: GroupList) throws -> ControlMessage {
+        .state(part: ControlPart.groups, value: try ControlJSON.encode(list))
+    }
+
+    /// One request of a table: the action, the method and params it must send, and the
+    /// response body it is answered with.
+    struct Case: @unchecked Sendable {
+        let name: String
+        let act: @MainActor (WorkspaceStore) async throws -> Void
+        let method: String
+        let params: String
+        let answer: String
+    }
+
+    nonisolated static let cases: [Case] = [
+        Case(name: "createWorkspace", act: { _ = try await $0.createWorkspace(at: "~/code") },
+             method: "workspace.create", params: #"{"path":"~/code"}"#,
+             answer: #"{"workspace":\#(rowAJSON)}"#),
+        Case(name: "deleteWorkspace", act: { try await $0.deleteWorkspace(WorkspaceStoreTests.rowA) },
+             method: "workspace.delete", params: #"{"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "renameWorkspace", act: { try await $0.renameWorkspace(WorkspaceStoreTests.rowA, to: "x") },
+             method: "workspace.rename", params: #"{"name":"x","workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "renameWorkspace nil", act: { try await $0.renameWorkspace(WorkspaceStoreTests.rowA, to: nil) },
+             method: "workspace.rename", params: #"{"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "moveWorkspace", act: { try await $0.moveWorkspace(WorkspaceStoreTests.rowA, before: WorkspaceStoreTests.groupA) },
+             method: "workspace.move", params: #"{"before":\#(groupAJSON),"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "moveWorkspace end", act: { try await $0.moveWorkspace(WorkspaceStoreTests.rowA, before: nil) },
+             method: "workspace.move", params: #"{"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "setCollapsed", act: { try await $0.setCollapsed(WorkspaceStoreTests.rowA, true) },
+             method: "workspace.set_collapsed", params: #"{"collapsed":true,"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "setGroup", act: { try await $0.setGroup(of: WorkspaceStoreTests.rowA, to: WorkspaceStoreTests.groupA) },
+             method: "workspace.set_group", params: #"{"group":\#(groupAJSON),"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "setGroup nil", act: { try await $0.setGroup(of: WorkspaceStoreTests.rowA, to: nil) },
+             method: "workspace.set_group", params: #"{"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "createGroup", act: { _ = try await $0.createGroup(named: "work") },
+             method: "group.create", params: #"{"name":"work"}"#, answer: #"{"group":\#(groupAJSON)}"#),
+        Case(name: "renameGroup", act: { try await $0.renameGroup(WorkspaceStoreTests.groupA, to: "play") },
+             method: "group.rename", params: #"{"group":\#(groupAJSON),"name":"play"}"#, answer: "{}"),
+        Case(name: "deleteGroup", act: { try await $0.deleteGroup(WorkspaceStoreTests.groupA) },
+             method: "group.delete", params: #"{"group":\#(groupAJSON)}"#, answer: "{}"),
+        Case(name: "moveGroup", act: { try await $0.moveGroup(WorkspaceStoreTests.groupA, before: WorkspaceStoreTests.groupB) },
+             method: "group.move", params: #"{"before":\#(groupBJSON),"group":\#(groupAJSON)}"#, answer: "{}"),
+        Case(name: "moveGroup end", act: { try await $0.moveGroup(WorkspaceStoreTests.groupA, before: nil) },
+             method: "group.move", params: #"{"group":\#(groupAJSON)}"#, answer: "{}"),
+        Case(name: "selectGroup", act: { try await $0.selectGroup(WorkspaceStoreTests.groupA) },
+             method: "group.select", params: #"{"group":\#(groupAJSON)}"#, answer: "{}"),
+        Case(name: "selectGroup All", act: { try await $0.selectGroup(nil) },
+             method: "group.select", params: "{}", answer: "{}"),
+        Case(name: "listDirectory", act: { _ = try await $0.listDirectory("/tmp") },
+             method: "fs.list", params: #"{"hidden":false,"path":"/tmp"}"#,
+             answer: #"{"path":"/tmp","entries":[],"truncated":false}"#),
+        Case(name: "listDirectory home hidden", act: { _ = try await $0.listDirectory(nil, hidden: true) },
+             method: "fs.list", params: #"{"hidden":true}"#,
+             answer: #"{"path":"/Users/x","entries":[],"truncated":false}"#),
+    ]
+
+    @Test(arguments: cases)
+    func eachManagementRequestSendsItsMethodAndParams(_ c: Case) async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let act = c.act
+        let pending = Task { try await act(store) }
+        let sent = try #require(await request(1, on: link, after: 2))
+        #expect(sent.method == c.method)
+        #expect(sent.params == c.params)
+        link.deliver(Self.success(1, c.answer))
+        try await value(of: pending)
+    }
+
+    @Test(arguments: cases, ["invalid", "not-found", "failed"])
+    func eachManagementRequestSurfacesTheServersError(_ c: Case, _ code: String) async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let act = c.act
+        let pending = Task { try await act(store) }
+        _ = await link.sent.first(2)
+        let refusal = ControlError(code: code, message: "The server's words.")
+        link.deliver(.response(id: 1, outcome: .failure(refusal)))
+        #expect(await failure(of: pending) == refusal)
+        #expect(h.store.state == .connected)
+    }
+
+    @Test func theCreatesAndTheListingReturnTheirAnswers() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+
+        let workspace = Task { try await store.createWorkspace(at: "/p") }
+        _ = await link.sent.first(2)
+        link.deliver(Self.success(1, #"{"workspace":\#(Self.rowAJSON)}"#))
+        #expect(try await value(of: workspace) == Self.rowA)
+
+        let group = Task { try await store.createGroup(named: "g") }
+        _ = await link.sent.first(3)
+        link.deliver(Self.success(2, #"{"group":\#(Self.groupAJSON)}"#))
+        #expect(try await value(of: group) == Self.groupA)
+
+        let listing = Task { try await store.listDirectory("/p") }
+        _ = await link.sent.first(4)
+        let entry = DirectoryEntry(name: "src", git: true, config: false, workspace: Self.rowA)
+        let expected = DirectoryListing(path: "/p", parent: "/", entries: [entry], truncated: true)
+        link.deliver(Self.success(3, String(decoding: try ControlJSON.encode(expected), as: UTF8.self)))
+        #expect(try await value(of: listing) == expected)
+    }
+
+    @Test func anAnswerThatCannotBeReadThrowsTheUnreadableAnswer() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let acts: [@MainActor (WorkspaceStore) async throws -> Void] = [
+            { _ = try await $0.createWorkspace(at: "/p") },
+            { _ = try await $0.createGroup(named: "g") },
+            { _ = try await $0.listDirectory(nil) },
+        ]
+        for (index, act) in acts.enumerated() {
+            let pending = Task { try await act(store) }
+            _ = await link.sent.first(index + 2)
+            link.deliver(Self.success(index + 1, #"{"nothing":1}"#))
+            #expect(await failure(of: pending) == WorkspaceStore.unreadableAnswer)
+        }
+        #expect(h.store.state == .connected)
+    }
+
+    @Test func aServerOfTwoPointOneDoesNotSupportManagement() async throws {
+        let h = Harness()
+        let link = try await h.connected([Self.workspace("a")])
+        #expect(h.store.groups == nil)
+        #expect(!h.store.supportsManagement)
+        link.deliver(try Self.agentsPart([Self.agent("Claude")]))
+        await link.settled()
+        #expect(!h.store.supportsManagement)
+    }
+
+    @Test func aGroupsPartSupportsManagementAndIsKeptAcrossADrop() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let list = GroupList(groups: [GroupItem(id: Self.groupA, name: "work")], selected: Self.groupA)
+        link.deliver(try Self.groupsPart(list))
+        await link.settled()
+        #expect(h.store.groups == list)
+        #expect(h.store.supportsManagement)
+        let all = GroupList(groups: [], selected: nil)
+        link.deliver(try Self.groupsPart(all))
+        await link.settled()
+        #expect(h.store.groups == all)
+        #expect(h.store.supportsManagement)
+
+        link.close()
+        await link.settled()
+        await until { h.store.state != .connected }
+        #expect(h.store.state != .connected)
+        #expect(h.store.groups == all)
+        #expect(h.store.supportsManagement)
+    }
+
+    @Test func aReconnectWithNoGroupsPartKeepsTheEarlierGroups() async throws {
+        let h = Harness(probe: false)
+        let link = try await h.connected()
+        let list = GroupList(groups: [GroupItem(id: Self.groupA, name: "work")], selected: Self.groupA)
+        link.deliver(try Self.groupsPart(list))
+        await link.settled()
+        link.close()
+        await until { h.store.state != .connected }
+        _ = await h.sleeps.inputs.first(1)
+        h.sleeps.answer(0, with: true)
+        let second = try await h.link(2)
+        try await h.greet(second, [Self.workspace("a")])
+        #expect(h.store.state == .connected)
+        #expect(h.store.groups == list)
+        #expect(h.store.supportsManagement)
+    }
+
+    @Test func theDirectoryBrowserModelOfAStoreListsAndCreatesThroughIt() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let model = DirectoryBrowserModel(store: h.store)
+
+        let listing = DirectoryListing(path: "/p", parent: "/", entries: [
+            DirectoryEntry(name: "src", git: true, config: false)])
+        let listed = Task { await model.open("/p") }
+        let first = try #require(await request(1, on: link, after: 2))
+        #expect(first.method == "fs.list")
+        #expect(first.params == #"{"hidden":false,"path":"/p"}"#)
+        link.deliver(Self.success(1, String(decoding: try ControlJSON.encode(listing), as: UTF8.self)))
+        await listed.value
+        #expect(model.listing == listing)
+
+        model.selection = "src"
+        let added = Task { await model.add() }
+        let second = try #require(await request(2, on: link, after: 3))
+        #expect(second.method == "workspace.create")
+        #expect(second.params == #"{"path":"/p/src"}"#)
+        link.deliver(Self.success(2, #"{"workspace":\#(Self.rowAJSON)}"#))
+        #expect(await added.value == Self.rowA)
+    }
+
+    @Test func aGroupsPartThatDoesNotDecodeLeavesTheGroupsAsTheyWere() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        link.deliver(.state(part: ControlPart.groups, value: Data("7".utf8)))
+        await link.settled()
+        #expect(h.store.groups == nil)
+        #expect(!h.store.supportsManagement)
+
+        let kept = GroupList(groups: [GroupItem(id: Self.groupA, name: "work")], selected: nil)
+        link.deliver(try Self.groupsPart(kept))
+        link.deliver(.state(part: ControlPart.groups, value: Data(#"{"groups":[{"id":1}]}"#.utf8)))
+        await link.settled()
+        #expect(h.store.groups == kept)
+    }
+
+    @Test func aGroupsPartAloneNeverConnectsTheStore() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        link.deliver(.hello(protocolVersion: Self.version))
+        link.deliver(try Self.groupsPart(GroupList(groups: [], selected: nil)))
+        await link.settled()
+        #expect(h.store.state == .connecting)
+        #expect(h.store.supportsManagement)
+    }
+
+    @Test func aGroupsPartBeforeHelloIsIgnored() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        link.deliver(try Self.groupsPart(GroupList(groups: [], selected: nil)))
+        await link.settled()
+        #expect(h.store.groups == nil)
+    }
+
+    @Test func groupsAreObserved() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let changes = TestLog<String>()
+        withObservationTracking { _ = h.store.groups } onChange: { changes.append("groups") }
+        link.deliver(try Self.groupsPart(GroupList(groups: [], selected: nil)))
+        await link.settled()
+        #expect(changes.all == ["groups"])
+    }
 }
