@@ -12,6 +12,18 @@ public enum ControlMethod {
     public static let terminalRename = "terminal.rename"
     public static let terminalSend = "terminal.send"
     public static let terminalClearAttention = "terminal.clear_attention"
+    public static let workspaceCreate = "workspace.create"
+    public static let workspaceDelete = "workspace.delete"
+    public static let workspaceRename = "workspace.rename"
+    public static let workspaceMove = "workspace.move"
+    public static let workspaceSetCollapsed = "workspace.set_collapsed"
+    public static let workspaceSetGroup = "workspace.set_group"
+    public static let groupCreate = "group.create"
+    public static let groupRename = "group.rename"
+    public static let groupDelete = "group.delete"
+    public static let groupMove = "group.move"
+    public static let groupSelect = "group.select"
+    public static let fsList = "fs.list"
 }
 
 /// The params of `terminal.open`.
@@ -92,6 +104,8 @@ public enum ControlPart {
     public static let workspaces = "workspaces"
     /// A list of `Agent`, in menu order.
     public static let agents = "agents"
+    /// A `GroupList`. A server that manages workspaces always sends it, also with no groups.
+    public static let groups = "groups"
 }
 
 /// One of the serving Mac's agent definitions. An agent runs on the Mac that starts it.
@@ -146,12 +160,46 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
     public var terminals: [TerminalRow]
     /// Nil until the serving Mac knows it.
     public var git: GitState?
+    /// The workspace's folder on the serving Mac. Empty from a server that does not send it.
+    public var path: String
+    /// The id of the workspace's group. Nil when it has none.
+    public var group: UUID?
+    /// The workspace is collapsed in the sidebar.
+    public var collapsed: Bool
+    /// The name was set by a rename, so a rename to nil can reset it.
+    public var customName: Bool
 
-    public init(id: UUID, name: String, terminals: [TerminalRow], git: GitState? = nil) {
+    public init(id: UUID, name: String, terminals: [TerminalRow], git: GitState? = nil,
+                path: String = "", group: UUID? = nil, collapsed: Bool = false,
+                customName: Bool = false) {
         self.id = id
         self.name = name
         self.terminals = terminals
         self.git = git
+        self.path = path
+        self.group = group
+        self.collapsed = collapsed
+        self.customName = customName
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, terminals, git, path, group, collapsed, customName
+    }
+
+    /// Written by hand so that a server that does not send the last four fields (one
+    /// that cannot manage workspaces) still decodes: they read as their defaults. The
+    /// first four are read as the synthesized decoder would, and a missing one fails
+    /// the part.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        terminals = try container.decode([TerminalRow].self, forKey: .terminals)
+        git = try container.decodeIfPresent(GitState.self, forKey: .git)
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        group = try container.decodeIfPresent(UUID.self, forKey: .group)
+        collapsed = try container.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
+        customName = try container.decodeIfPresent(Bool.self, forKey: .customName) ?? false
     }
 }
 
