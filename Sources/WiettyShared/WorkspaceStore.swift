@@ -73,6 +73,11 @@ public final class WorkspaceStore {
     /// The serving Mac's agents, replaced wholesale by every `agents` part. Kept across a drop.
     /// Empty against a Mac of 2.0.0, which sends none.
     public private(set) var agents: [Agent] = []
+    /// The serving Mac's groups and its selected group. Nil until a `groups` part arrived;
+    /// a Mac of 2.1.0 never sends one. Kept across a drop, as `agents` is.
+    public private(set) var groups: GroupList?
+    /// The serving Mac can manage its workspaces and groups over the channel.
+    public var supportsManagement: Bool { groups != nil }
     /// Every event of the server, in order, for one reader. Made once per store and finished
     /// when the store is deinitialized, so it outlives links and reconnects. Buffers the
     /// newest 256 events while nobody reads. Events are not state: a reconnect replays none,
@@ -298,6 +303,10 @@ public final class WorkspaceStore {
                 // Not a part that connects the store: only `workspaces` does.
                 guard let decoded = try? ControlJSON.decode([Agent].self, from: value) else { return }
                 if agents != decoded { agents = decoded }
+            case ControlPart.groups:
+                // Not a part that connects the store either.
+                guard let decoded = try? ControlJSON.decode(GroupList.self, from: value) else { return }
+                if groups != decoded { groups = decoded }
             default:
                 return
             }
@@ -413,6 +422,75 @@ public final class WorkspaceStore {
 
     public func refreshGit() async throws {
         _ = try await request(ControlMethod.gitRefresh, params: ControlJSON.emptyObject)
+    }
+
+    // MARK: Workspace and group management
+
+    /// Adds the folder at `path` as a workspace and answers with its id. A leading `~` is
+    /// expanded by the serving Mac.
+    public func createWorkspace(at path: String) async throws -> UUID {
+        let result: WorkspaceCreateResult = try await call(ControlMethod.workspaceCreate,
+                                                           WorkspaceCreateParams(path: path))
+        return result.workspace
+    }
+
+    public func deleteWorkspace(_ workspace: UUID) async throws {
+        _ = try await request(ControlMethod.workspaceDelete,
+                              params: Self.encoded(WorkspaceParams(workspace: workspace)))
+    }
+
+    /// A nil `name` resets the name.
+    public func renameWorkspace(_ workspace: UUID, to name: String?) async throws {
+        _ = try await request(ControlMethod.workspaceRename,
+                              params: Self.encoded(WorkspaceRenameParams(workspace: workspace, name: name)))
+    }
+
+    /// A nil `before` moves the workspace to the end.
+    public func moveWorkspace(_ workspace: UUID, before: UUID?) async throws {
+        _ = try await request(ControlMethod.workspaceMove,
+                              params: Self.encoded(WorkspaceMoveParams(workspace: workspace, before: before)))
+    }
+
+    public func setCollapsed(_ workspace: UUID, _ collapsed: Bool) async throws {
+        _ = try await request(ControlMethod.workspaceSetCollapsed,
+                              params: Self.encoded(WorkspaceCollapsedParams(workspace: workspace, collapsed: collapsed)))
+    }
+
+    /// A nil `group` removes the workspace from its group.
+    public func setGroup(of workspace: UUID, to group: UUID?) async throws {
+        _ = try await request(ControlMethod.workspaceSetGroup,
+                              params: Self.encoded(WorkspaceGroupParams(workspace: workspace, group: group)))
+    }
+
+    /// Answers with the new group's id.
+    public func createGroup(named name: String) async throws -> UUID {
+        let result: GroupCreateResult = try await call(ControlMethod.groupCreate, GroupCreateParams(name: name))
+        return result.group
+    }
+
+    public func renameGroup(_ group: UUID, to name: String) async throws {
+        _ = try await request(ControlMethod.groupRename,
+                              params: Self.encoded(GroupRenameParams(group: group, name: name)))
+    }
+
+    public func deleteGroup(_ group: UUID) async throws {
+        _ = try await request(ControlMethod.groupDelete, params: Self.encoded(GroupParams(group: group)))
+    }
+
+    /// A nil `before` moves the group to the end.
+    public func moveGroup(_ group: UUID, before: UUID?) async throws {
+        _ = try await request(ControlMethod.groupMove,
+                              params: Self.encoded(GroupMoveParams(group: group, before: before)))
+    }
+
+    /// A nil `group` selects All.
+    public func selectGroup(_ group: UUID?) async throws {
+        _ = try await request(ControlMethod.groupSelect, params: Self.encoded(GroupSelectParams(group: group)))
+    }
+
+    /// The folders of `path` on the serving Mac. A nil `path` starts at its user's home.
+    public func listDirectory(_ path: String?, hidden: Bool = false) async throws -> DirectoryListing {
+        try await call(ControlMethod.fsList, DirectoryListParams(path: path, hidden: hidden))
     }
 
     private func call<Params: Encodable, Answer: Decodable>(_ method: String, _ params: Params) async throws -> Answer {
