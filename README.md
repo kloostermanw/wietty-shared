@@ -41,8 +41,9 @@ swift test
 ## SwiftUI note
 
 `WorkspaceStore`, `WorkspaceStoresController`, `RemoteConnectionsStore` and `DirectoryBrowserModel`
-use the `@Observable` macro. A view that reads one of them is redrawn when what it read changes, also when it reached a
-store through `WorkspaceStoresController.stores`, so no subview per store is needed. Hold one with
+use the `@Observable` macro. A view that reads one of them is redrawn when what it read changes,
+also when it reached a store through `WorkspaceStoresController.stores`, so no subview per store
+is needed. Hold one with
 `@State` or pass it as a plain property. `@ObservedObject`, `@StateObject` and `@EnvironmentObject`
 do not accept these types: `RemoteConnectionsStore` was an `ObservableObject` before 2.0.0, and a
 consumer that held it that way has to change.
@@ -213,7 +214,8 @@ not know, and a 2.2.0 client decodes a 2.1.0 server's state, with the defaults b
   `selection` (an entry's name, or nil for the folder itself), the `typedPath` of the path field
   and `showsHidden` (a change lists the folder again). `start()`, `open(_:)`, `enter(_:)`, `up()`
   and `goToTyped()` list; `add()` creates a workspace at `target` (the selected entry, else the
-  listed folder) and answers with its id, or sets `error` and answers nil. It also answers nil, asking the server nothing, when `canAdd` is false. `canAdd` is false while
+  listed folder) and answers with its id, or sets `error` and answers nil. It also answers nil, asking the server nothing, when `canAdd` is false.
+  `canAdd` is false while
   loading or adding, with no listing, for a selection that names no entry, and for a folder the
   listings seen so far showed as a workspace or this model added.
   An answer to a listing that comes after a later one was asked for is dropped. The model is
