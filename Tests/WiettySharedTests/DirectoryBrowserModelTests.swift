@@ -287,9 +287,15 @@ struct DirectoryBrowserModelTests {
         let s = Script()
         let m = make(s)
         await m.open("/a")
+        // Hold a list so the main actor is free while it waits: a reload queued by the
+        // assignment would run before the held call is released and be recorded.
+        s.holdNext = 1
+        let going = Task { await m.open("/b") }
+        await settle { s.held.count == 1 }
         m.showsHidden = false
-        // A reload would have been queued before this call, so it would be listed first.
-        await m.open("/b")
+        await settle { s.listed.count > 2 }
+        s.held.removeFirst().resume()
+        await going.value
         #expect(s.listed.map(\.path) == ["/a", "/b"])
     }
 
