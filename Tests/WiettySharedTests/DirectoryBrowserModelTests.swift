@@ -31,6 +31,8 @@ struct DirectoryBrowserModelTests {
         /// When set, a list waits for `release` instead of answering.
         var held: [CheckedContinuation<Void, Never>] = []
         var holdNext = 0
+        var holdCreate = false
+        var createHeld: [CheckedContinuation<Void, Never>] = []
 
         func list(_ path: String?, _ hidden: Bool) async throws -> DirectoryListing {
             listed.append((path, hidden))
@@ -46,6 +48,7 @@ struct DirectoryBrowserModelTests {
 
         func create(_ path: String) async throws -> UUID {
             created.append(path)
+            if holdCreate { await withCheckedContinuation { createHeld.append($0) } }
             if let createFailure { throw createFailure }
             return createdID
         }
@@ -285,7 +288,85 @@ struct DirectoryBrowserModelTests {
         let m = make(s)
         await m.open("/a")
         m.showsHidden = false
-        await Task.yield()
+        // A reload would have been queued before this call, so it would be listed first.
+        await m.open("/b")
+        #expect(s.listed.map(\.path) == ["/a", "/b"])
+    }
+
+    @Test func togglingHiddenDuringNavigationListsTheFolderAskedFor() async {
+        let s = Script()
+        let m = make(s)
+        await m.open("/a")
+        s.holdNext = 1
+        let going = Task { await m.open("/a/b") }
+        await settle { s.held.count == 1 }
+        m.showsHidden = true
+        await settle { s.listed.count == 3 }
+        #expect(s.listed[2].path == "/a/b")
+        #expect(s.listed[2].hidden == true)
+        s.held.removeFirst().resume()
+        await going.value
+        await settle { !m.loading }
+        #expect(m.listing?.path == "/a/b")
+    }
+
+    @Test func aSecondAddWhileTheFirstIsInFlightSendsNothing() async {
+        let s = Script()
+        let m = make(s)
+        await m.open("/a")
+        s.holdCreate = true
+        let first = Task { await m.add() }
+        await settle { s.createHeld.count == 1 }
+        #expect(!m.canAdd)
+        #expect(await m.add() == nil)
+        #expect(s.created == ["/a"])
+        s.createHeld.removeFirst().resume()
+        #expect(await first.value == Self.id)
+        #expect(s.created == ["/a"])
+    }
+
+    @Test func afterAnAddTheTargetCannotBeAddedAgain() async {
+        let s = Script()
+        s.answers["/a"] = Self.listing("/a", parent: "/", [Self.entry("b")])
+        let m = make(s)
+        await m.open("/a")
+        #expect(await m.add() == Self.id)
+        #expect(!m.canAdd)
+        m.selection = "b"
+        #expect(m.canAdd)
+        #expect(await m.add() == Self.id)
+        #expect(!m.canAdd)
+        #expect(s.created == ["/a", "/a/b"])
+    }
+
+    @Test func aFailedAddLeavesTheTargetAddable() async {
+        let s = Script()
+        let m = make(s)
+        await m.open("/a")
+        s.createFailure = Failure(message: "no")
+        #expect(await m.add() == nil)
+        #expect(m.canAdd)
+    }
+
+    @Test func aSelectionThatNamesNoEntryCannotBeAdded() async {
+        let s = Script()
+        s.answers["/a"] = Self.listing("/a", parent: "/", [Self.entry("b")])
+        let m = make(s)
+        await m.open("/a")
+        m.selection = "gone"
+        #expect(!m.canAdd)
+        #expect(await m.add() == nil)
+        #expect(s.created.isEmpty)
+    }
+
+    @Test func goToTypedSendsTheTrimmedText() async {
+        let s = Script()
+        let m = make(s)
+        m.typedPath = " \n/tmp \n"
+        await m.goToTyped()
+        #expect(s.listed.map(\.path) == ["/tmp"])
+        m.typedPath = " \n "
+        await m.goToTyped()
         #expect(s.listed.count == 1)
     }
 

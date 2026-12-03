@@ -12,10 +12,11 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `RemoteEndpoints` | The URLs of one remote instance a client opens: the control channel, its probe (`GET /api/hello`) and a session's `/attach` stream |
 | `ControlMessage`, `ControlCodec`, `ControlProtocol`, `ControlError` | The control channel's messages (protocol version 1) and their WebSocket and Unix socket framings. Used by the server too |
 | `Workspace`, `TerminalRow`, `GitState`, `GitChecks` | The `workspaces` state part of the control channel |
+| `GroupList`, `GroupItem` | The `groups` state part of the control channel (2.2.0) |
 | `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
 | `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
 | `ControlEvent`, `ProgramStatus`, `Agent` | What a server tells every connection as it happens (bell, notification, program status, attention cleared, show terminal), the status of a row's program, and one of the serving Mac's agents |
-| `WorkspaceStore` | One Mac's workspaces, agents and events and the actions on their terminals, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
+| `WorkspaceStore` | One Mac's workspaces, groups, agents and events, the actions on their terminals, and the management of workspaces and groups, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
 | `DirectoryBrowserModel` | What a folder picker needs to browse the serving Mac's folders and add one as a workspace (2.2.0), with no view in it |
 | `WorkspaceStoresController` | Maps saved connections to live `WorkspaceStore`s |
 | `StreamMessage`, `StreamCodec`, `StreamFrameReader` | The terminal stream's messages (protocol version 2) and their WebSocket and Unix socket framings. Used by the server too; the Unix socket framing only between the macOS app's server and its own pane |
@@ -39,8 +40,8 @@ swift test
 
 ## SwiftUI note
 
-`WorkspaceStore`, `WorkspaceStoresController` and `RemoteConnectionsStore` use the `@Observable`
-macro. A view that reads one of them is redrawn when what it read changes, also when it reached a
+`WorkspaceStore`, `WorkspaceStoresController`, `RemoteConnectionsStore` and `DirectoryBrowserModel`
+use the `@Observable` macro. A view that reads one of them is redrawn when what it read changes, also when it reached a
 store through `WorkspaceStoresController.stores`, so no subview per store is needed. Hold one with
 `@State` or pass it as a plain property. `@ObservedObject`, `@StateObject` and `@EnvironmentObject`
 do not accept these types: `RemoteConnectionsStore` was an `ObservableObject` before 2.0.0, and a
@@ -63,8 +64,8 @@ The control channel (`WorkspaceStore`):
   the server's own (`not-found`, `invalid`, `failed`, `unknown-method`, with a message worth
   showing as it is), or one the store makes, `timeout` after 15 seconds with no answer,
   `connection-lost` when the link closed first or there is none, and `invalid` for a request too
-  large to send or an answer that could not be read. When an action returns, `workspaces`
-  already holds the state the action produced.
+  large to send or an answer that could not be read. When an action returns, `workspaces` (and,
+  for a group action, `groups`) already holds the state the action produced.
 - Cancelling the task that awaits an action does not withdraw the request. The server still
   carries it out, and the action returns with the response, or throws when the request times
   out or the connection is lost.
@@ -212,8 +213,9 @@ not know, and a 2.2.0 client decodes a 2.1.0 server's state, with the defaults b
   `selection` (an entry's name, or nil for the folder itself), the `typedPath` of the path field
   and `showsHidden` (a change lists the folder again). `start()`, `open(_:)`, `enter(_:)`, `up()`
   and `goToTyped()` list; `add()` creates a workspace at `target` (the selected entry, else the
-  listed folder) and answers with its id, or sets `error` and answers nil. `canAdd` is false while
-  loading, with no listing, and for a folder the listings seen so far showed as a workspace.
+  listed folder) and answers with its id, or sets `error` and answers nil. It also answers nil, asking the server nothing, when `canAdd` is false. `canAdd` is false while
+  loading or adding, with no listing, for a selection that names no entry, and for a folder the
+  listings seen so far showed as a workspace or this model added.
   An answer to a listing that comes after a later one was asked for is dropped. The model is
   made with two closures, or with `init(store:)`, which wires them to `listDirectory(_:hidden:)`
   and `createWorkspace(at:)`. It is `@MainActor` and imports no UI framework.
