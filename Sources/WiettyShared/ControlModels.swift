@@ -150,9 +150,11 @@ public struct ProgramStatus: Codable, Equatable, Sendable {
 }
 
 // Every field that is not optional is always on the wire, and one that is missing
-// fails the decode of the whole part: both sides are one version, so there is no per
-// element tolerance. An optional that is nil is left out by the encoder, never written
-// as `null`, and the decoder reads an absent one and a `null` one alike.
+// fails the decode of the whole part: there is no per element tolerance. The exception
+// is the four fields added in 2.2.0 (`path`, `group`, `collapsed`, `customName`), which
+// default when absent, so the part of a 2.1.0 server still decodes. An optional that is
+// nil is left out by the encoder, never written as `null`, and the decoder reads an
+// absent one and a `null` one alike.
 
 public struct Workspace: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
