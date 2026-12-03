@@ -214,13 +214,12 @@ not know, and a 2.2.0 client decodes a 2.1.0 server's state, with the defaults b
   `selection` (an entry's name, or nil for the folder itself), the `typedPath` of the path field
   and `showsHidden` (a change lists the folder again). `start()`, `open(_:)`, `enter(_:)`, `up()`
   and `goToTyped()` list; `add()` creates a workspace at `target` (the selected entry, else the
-  listed folder) and answers with its id, or sets `error` and answers nil. It also answers nil, asking the server nothing, when `canAdd` is false.
-  `canAdd` is false while
-  loading or adding, with no listing, for a selection that names no entry, and for a folder the
-  listings seen so far showed as a workspace or this model added.
-  An answer to a listing that comes after a later one was asked for is dropped. The model is
-  made with two closures, or with `init(store:)`, which wires them to `listDirectory(_:hidden:)`
-  and `createWorkspace(at:)`. It is `@MainActor` and imports no UI framework.
+  listed folder) and answers with its id, or sets `error` and answers nil. It also answers nil,
+  asking the server nothing, when `canAdd` is false. `canAdd` is false while loading or adding,
+  with no listing, for a selection that names no entry, and for a folder the listings seen so far
+  showed as a workspace or this model added. An answer to a listing that comes after a later one
+  was asked for is dropped. The model is made with two closures, or with `init(store:)`, which
+  wires them to `listDirectory(_:hidden:)` and `createWorkspace(at:)`. It is `@MainActor` and imports no UI framework.
 
 Nothing breaks a build: no case was added to an existing enum.
 
