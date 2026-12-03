@@ -1572,8 +1572,51 @@ struct WorkspaceStoreTests {
 
         link.close()
         await link.settled()
+        await until { h.store.state != .connected }
+        #expect(h.store.state != .connected)
         #expect(h.store.groups == all)
         #expect(h.store.supportsManagement)
+    }
+
+    @Test func aReconnectWithNoGroupsPartKeepsTheEarlierGroups() async throws {
+        let h = Harness(probe: false)
+        let link = try await h.connected()
+        let list = GroupList(groups: [GroupItem(id: Self.groupA, name: "work")], selected: Self.groupA)
+        link.deliver(try Self.groupsPart(list))
+        await link.settled()
+        link.close()
+        await until { h.store.state != .connected }
+        _ = await h.sleeps.inputs.first(1)
+        h.sleeps.answer(0, with: true)
+        let second = try await h.link(2)
+        try await h.greet(second, [Self.workspace("a")])
+        #expect(h.store.state == .connected)
+        #expect(h.store.groups == list)
+        #expect(h.store.supportsManagement)
+    }
+
+    @Test func theDirectoryBrowserModelOfAStoreListsAndCreatesThroughIt() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let model = DirectoryBrowserModel(store: h.store)
+
+        let listing = DirectoryListing(path: "/p", parent: "/", entries: [
+            DirectoryEntry(name: "src", git: true, config: false)])
+        let listed = Task { await model.open("/p") }
+        let first = try #require(await request(1, on: link, after: 2))
+        #expect(first.method == "fs.list")
+        #expect(first.params == #"{"hidden":false,"path":"/p"}"#)
+        link.deliver(Self.success(1, String(decoding: try ControlJSON.encode(listing), as: UTF8.self)))
+        await listed.value
+        #expect(model.listing == listing)
+
+        model.selection = "src"
+        let added = Task { await model.add() }
+        let second = try #require(await request(2, on: link, after: 3))
+        #expect(second.method == "workspace.create")
+        #expect(second.params == #"{"path":"/p/src"}"#)
+        link.deliver(Self.success(2, #"{"workspace":\#(Self.rowAJSON)}"#))
+        #expect(await added.value == Self.rowA)
     }
 
     @Test func aGroupsPartThatDoesNotDecodeLeavesTheGroupsAsTheyWere() async throws {
