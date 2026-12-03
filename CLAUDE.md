@@ -20,14 +20,15 @@ What belongs here and what does not:
 - **Here: the controlling side.** `WorkspaceStore`, `WorkspaceStoresController`, `ControlLink`,
   `WebSocketControlLink`, `TerminalStreamConnection`, `RemoteTerminalConnection`,
   `GridOwnership`, `RemoteEndpoints`, `RemoteConnection`, `RemoteConnectionsStore`,
-  `DirectoryBrowserModel` (the folder picker's logic, with no view) and `SecretStore`. `RemoteTerminalConnection` is used by the iPadOS app only: the macOS app shows
-  a terminal of another Mac through `TerminalStreamConnection` (its `RemoteSocketLink`).
+  `DirectoryBrowserModel` (the folder picker's logic, with no view) and `SecretStore`.
+  `RemoteTerminalConnection` is used by the iPadOS app only: the macOS app shows a terminal of
+  another Mac through `TerminalStreamConnection` (its `RemoteSocketLink`).
 - **Here, for both sides: the control channel's messages.** `ControlMessage`, `ControlCodec`,
   `ControlProtocol`, `ControlError`, the methods with their params and results, and the models
   of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`, `GitChecks`), the `groups`
-  part (`GroupList`, `GroupItem`), the `agents` part (`Agent`), the `event` messages (`ControlEvent`) and the row's `ProgramStatus`. The serving
-  side of the macOS app encodes with them and `WorkspaceStore` decodes with them, so a change
-  to these types changes the server as well as the clients.
+  part (`GroupList`, `GroupItem`), the `agents` part (`Agent`), the `event` messages
+  (`ControlEvent`) and the row's `ProgramStatus`. The serving side of the macOS app encodes
+  with them and `WorkspaceStore` decodes with them, so a change to these types changes the server as well as the clients.
 - **Here, for both sides: the stream's messages.** `StreamMessage`, `StreamProtocol`,
   `StreamCodec` and `StreamFrameReader`. The serving side of the macOS app (`WiettyCore`) links
   this package for them: `RemoteServer` speaks the WebSocket framing on `WS /attach`, and
