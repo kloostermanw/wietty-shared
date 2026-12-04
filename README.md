@@ -43,10 +43,9 @@ swift test
 ## SwiftUI note
 
 `WorkspaceStore`, `WorkspaceStoresController`, `RemoteConnectionsStore`, `DirectoryBrowserModel`
-and `LogFeed` use the `@Observable` macro. A view that reads one of them is redrawn when what it read changes,
-also when it reached a store through `WorkspaceStoresController.stores`, so no subview per store
-is needed. Hold one with
-`@State` or pass it as a plain property. `@ObservedObject`, `@StateObject` and `@EnvironmentObject`
+and `LogFeed` use the `@Observable` macro. A view that reads one of them is redrawn when what it
+read changes, also when it reached a store through `WorkspaceStoresController.stores`, so no
+subview per store is needed. Hold one with `@State` or pass it as a plain property. `@ObservedObject`, `@StateObject` and `@EnvironmentObject`
 do not accept these types: `RemoteConnectionsStore` was an `ObservableObject` before 2.0.0, and a
 consumer that held it that way has to change.
 
@@ -135,7 +134,9 @@ The control channel (`WorkspaceStore`):
 - Have at most 8 started feeds on one store. The server holds at most 8 log subscriptions per
   connection (`ControlProtocol.maxLogSubscriptions`), and every feed of a store shares its
   connection. The ninth is refused with `invalid`, and that feed's `error` holds the server's
-  message. The store does not count them for you.
+  message. The store does not count them for you. A feed stopped and started again before the
+  answer to its first subscribe holds two subscriptions for a moment, until that answer arrives
+  and the store lets go of it.
 - `ControlMessage` (2.3.0) has a new case, `log`, so a switch over it with no default must handle
   it. Code that only builds against the store is unaffected.
 
@@ -273,7 +274,7 @@ no `jobs` part, so `supportsJobs` is false and it offers nothing of this release
   overwritten open line, the trimming of the oldest lines and a clear. A line keeps its number for
   the life of the job on the serving Mac, a clear included, so `logEnd` only grows. A message with
   `gone` is the last of its subscription: the job no longer exists, and the server has dropped
-  the subscription. The JSON of one message stays under 1 MiB (`ControlProtocol.maxLogMessageSize`),
+  the subscription. A client changes no lines for it and keeps what it held. The JSON of one message stays under 1 MiB (`ControlProtocol.maxLogMessageSize`),
   so the history and a burst of output come as many messages as that takes, in order. A connection
   holds at most 8 subscriptions (`ControlProtocol.maxLogSubscriptions`), and every subscription
   ends with its connection.
@@ -283,12 +284,19 @@ no `jobs` part, so `supportsJobs` is false and it offers nothing of this release
   `runAllTests(in:)` (which answers how many tests it started), and `log(of:)`.
 - `LogFeed`, made by `log(of:)` and held weakly by its store. It does nothing until `start()`.
   Started, it subscribes whenever the store is `.connected` to a Mac with `supportsJobs`: at once,
-  or when the store connects. It holds `lines` (`LogFeedLine`, whose `id` is the line's number),
-  `loading` (from `start()` until the first `log` message of the current subscription), `gone`
-  (a `log` with `gone`, or `not-found` on subscribing; the feed does not subscribe again) and
-  `error` (the server's message when it refused the subscription for another reason, as the
-  ninth one). After a drop it keeps its lines on screen, is `loading` again, and subscribes again
-  once the store is `.connected`. The first message of every subscription replaces the lines it
+  or when the store connects, also when its `jobs` part comes after the store connected. It holds
+  `lines` (`LogFeedLine`, whose `id` is the line's number), `loading`, `gone` (a `log` with
+  `gone`, which changes no lines, or `not-found` on subscribing; the feed does not subscribe
+  again) and `error` (the server's message when it refused the subscription for another reason,
+  as the ninth one; cleared when the feed tries again). `loading` is true while the feed waits
+  for the first `log` message of a subscription: from `start()` on a store that has a `jobs`
+  part, and again after a drop until the next subscription's first message. It is false once that
+  message arrived, after a refusal, when `gone`, after `stop()`, and on a store that has no `jobs`
+  part (also one that has not connected yet). After a drop the feed keeps its lines on screen, is
+  `loading` again, and subscribes again once the store is `.connected`, also after a refusal. A
+  `timeout` on subscribing takes the connection with it and is handled as a drop. After
+  `WorkspaceStore.stop()` a started feed keeps what it showed, `loading` included, as the store
+  keeps its state, so a view gates on the store's state first. The first message of every subscription replaces the lines it
   held, so a Mac that restarted and numbers from 0 again shows only its own lines. `stop()`
   unsubscribes, also a subscribe whose answer has not arrived yet, which is unsubscribed when it
   does. The feed is `@MainActor` and imports no UI framework. `LogLines` is the rule of a `log`

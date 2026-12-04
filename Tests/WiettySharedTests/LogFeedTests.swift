@@ -76,6 +76,24 @@ import Testing
         #expect(log.end == 7)
     }
 
+    /// Numbers no honest server sends are ignored rather than trapping.
+    @Test func aMessageWithNumbersThatCannotBeHonouredIsIgnored() {
+        var log = Self.applied(Self.chunk(first: 0, from: 0, ["a"]))
+        log.apply(Self.chunk(first: 0, from: Int.max, ["x"]))
+        log.apply(Self.chunk(first: Int.max, from: Int.max, ["x"]))
+        log.apply(Self.chunk(first: -5, from: 0, ["x"]))
+        log.apply(Self.chunk(first: 0, from: -1, ["x"]))
+        #expect(log.first == 0)
+        #expect(log.texts == ["a"])
+
+        // Held near the top, a message that would run past it is ignored too.
+        var high = Self.applied(Self.chunk(first: Int.max - 1, from: Int.max - 1, []))
+        high.apply(Self.chunk(first: 0, from: 0, ["x", "y"]))
+        #expect(high.first == Int.max - 1)
+        #expect(high.texts.isEmpty)
+        #expect(high.end == Int.max - 1)
+    }
+
     @Test func aFromBelowFirstIsTreatedAsFirst() {
         let log = Self.applied(Self.chunk(first: 4, from: 4, ["e", "f"]),
                                Self.chunk(first: 4, from: 2, ["x"]))
@@ -247,11 +265,12 @@ struct LogFeedTests {
         feed.start()
         link.deliver(Self.subscribed(3))
         link.deliver(Self.log(3, from: 0, ["a"]))
-        link.deliver(Self.log(3, from: 1, ["b"], gone: true))
+        // A `gone` message changes no lines, even one that would empty the log by the rule.
+        link.deliver(Self.log(3, first: 0, from: 0, [], gone: true))
         await link.settled()
         #expect(feed.gone)
         #expect(!feed.loading)
-        #expect(Self.texts(feed) == ["a", "b"])
+        #expect(Self.texts(feed) == ["a"])
 
         // The server dropped the subscription itself: stopping sends nothing.
         feed.stop()
@@ -351,6 +370,93 @@ struct LogFeedTests {
         try await Self.greetWithJobs(second)
         let sent = try #require(await Self.request(1, on: second, at: 2))
         #expect(sent.method == "log.subscribe")
+    }
+
+    /// A refused feed tries again on the next connection, and the refusal is not shown
+    /// beside the new attempt.
+    @Test func aRefusedFeedSubscribesAgainAfterAReconnectAndTheNewAttemptClearsTheError() async throws {
+        let h = Harness(probe: false)
+        let link = try await Self.connected(h)
+        let feed = h.store.log(of: Self.job)
+        feed.start()
+        link.deliver(Self.refused(1, "invalid", "At most 8 logs can be followed at once."))
+        await link.settled()
+        #expect(feed.error != nil)
+
+        link.close()
+        await link.settled()
+        #expect(await h.sleeps.inputs.first(2).last == WorkspaceStoreTests.retry)
+        h.sleeps.answer(1, with: true)
+        let second = try await h.link(2)
+        try await Self.greetWithJobs(second)
+        let sent = try #require(await Self.request(1, on: second, at: 2))
+        #expect(sent.method == "log.subscribe")
+        #expect(feed.error == nil)
+        #expect(feed.loading)
+
+        second.deliver(Self.subscribed(1))
+        second.deliver(Self.log(1, from: 0, ["a"]))
+        await second.settled()
+        #expect(feed.error == nil)
+        #expect(!feed.loading)
+        #expect(Self.texts(feed) == ["a"])
+    }
+
+    /// A subscribe that times out takes the link with it, so the feed waits for the
+    /// reconnect as after any drop: no `error`, not `gone`.
+    @Test func aTimeoutOnSubscribingIsADropAndTheFeedSubscribesAgain() async throws {
+        let h = Harness(probe: false)
+        let link = try await Self.connected(h)
+        let feed = h.store.log(of: Self.job)
+        feed.start()
+        #expect(await h.sleeps.inputs.first(1) == [WorkspaceStoreTests.timeout])
+        h.sleeps.answer(0, with: true)
+        #expect(await h.sleeps.inputs.first(2).last == WorkspaceStoreTests.retry)
+        #expect(link.stops == 1)
+        #expect(feed.error == nil)
+        #expect(!feed.gone)
+        #expect(feed.loading)
+
+        h.sleeps.answer(1, with: true)
+        let second = try await h.link(2)
+        try await Self.greetWithJobs(second)
+        #expect(await Self.request(1, on: second, at: 2)?.method == "log.subscribe")
+    }
+
+    /// A `jobs` part that comes after the store connected still lets a started feed subscribe.
+    @Test func aJobsPartAfterTheStoreConnectedSubscribesAStartedFeed() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let feed = h.store.log(of: Self.job)
+        feed.start()
+        #expect(link.sent.count == 1)
+        #expect(!feed.loading)
+
+        link.deliver(try WorkspaceStoreTests.jobsPart([]))
+        let sent = try #require(await Self.request(1, on: link, at: 2))
+        #expect(sent.method == "log.subscribe")
+        await link.settled()
+        #expect(feed.loading)
+    }
+
+    @Test func aStartedFeedSubscribesAgainAfterTheStoreIsStoppedAndStarted() async throws {
+        let h = Harness()
+        let link = try await Self.connected(h)
+        let feed = h.store.log(of: Self.job)
+        feed.start()
+        link.deliver(Self.subscribed(2))
+        link.deliver(Self.log(2, from: 0, ["a"]))
+        await link.settled()
+
+        h.store.stop()
+        #expect(link.stops == 1)
+        #expect(Self.texts(feed) == ["a"])
+        h.store.start()
+        let second = try await h.link(2)
+        try await Self.greetWithJobs(second)
+        let sent = try #require(await Self.request(1, on: second, at: 2))
+        #expect(sent.method == "log.subscribe")
+        #expect(sent.params == Self.jobJSON)
     }
 
     // MARK: Stopping

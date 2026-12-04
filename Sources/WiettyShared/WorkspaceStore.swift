@@ -336,7 +336,13 @@ public final class WorkspaceStore {
             case ControlPart.jobs:
                 // Not a part that connects the store either.
                 guard let decoded = try? ControlJSON.decode([JobWorkspace].self, from: value) else { return }
+                let arrives = jobs == nil
                 if jobs != decoded { jobs = decoded }
+                // A server sends `jobs` before `workspaces`; one that sends it later still
+                // lets a started feed subscribe.
+                if arrives, state == .connected {
+                    for feed in liveLogFeeds() { feed.subscribeIfDue() }
+                }
             default:
                 return
             }
@@ -529,22 +535,33 @@ public final class WorkspaceStore {
         try await call(ControlMethod.fsList, DirectoryListParams(path: path, hidden: hidden))
     }
 
+    /// Starts a job: a process starts, a test runs, and a check runs now, past its cache.
+    /// Throws `invalid` for a job that is running or cannot start, and `not-found` for a
+    /// workspace or definition that does not exist.
     public func startJob(_ job: JobRef) async throws {
         _ = try await request(ControlMethod.jobStart, params: Self.encoded(job))
     }
 
+    /// Stops a process (its stop command, or the signal ladder), or cancels a test or a
+    /// check. Throws `not-found` for a workspace or definition that does not exist.
     public func stopJob(_ job: JobRef) async throws {
         _ = try await request(ControlMethod.jobStop, params: Self.encoded(job))
     }
 
+    /// Restarts a process. A process only: a test or a check throws `invalid`, and a
+    /// workspace or definition that does not exist `not-found`.
     public func restartJob(_ job: JobRef) async throws {
         _ = try await request(ControlMethod.jobRestart, params: Self.encoded(job))
     }
 
+    /// Ends a job with SIGKILL. Throws `not-found` for a workspace or definition that does
+    /// not exist.
     public func killJob(_ job: JobRef) async throws {
         _ = try await request(ControlMethod.jobKill, params: Self.encoded(job))
     }
 
+    /// Clears the job's log. Its line numbers go on from where they were. Throws
+    /// `not-found` for a workspace or definition that does not exist.
     public func clearLog(of job: JobRef) async throws {
         _ = try await request(ControlMethod.jobClearLog, params: Self.encoded(job))
     }
@@ -659,6 +676,10 @@ public final class WorkspaceStore {
     /// unsubscribed: after a drop the table was cleared and the id may name another feed's
     /// subscription on the new link.
     func logFeedReleased(subscription: Int) {
+        // The task that calls this runs after the feed's deinit, and a drop and a reconnect
+        // may come in between: the table is cleared then, and the new connection numbers its
+        // subscriptions from 1 again, so the same id may now be another feed's. Only an entry
+        // whose feed is gone is this one.
         guard let entry = logSubscriptions[subscription], entry.feed == nil else { return }
         unsubscribeLog(subscription)
     }
