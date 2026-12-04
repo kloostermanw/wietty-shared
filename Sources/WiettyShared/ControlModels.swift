@@ -24,6 +24,14 @@ public enum ControlMethod {
     public static let groupMove = "group.move"
     public static let groupSelect = "group.select"
     public static let fsList = "fs.list"
+    public static let jobStart = "job.start"
+    public static let jobStop = "job.stop"
+    public static let jobRestart = "job.restart"
+    public static let jobKill = "job.kill"
+    public static let jobClearLog = "job.clear_log"
+    public static let jobRunAllTests = "job.run_all_tests"
+    public static let logSubscribe = "log.subscribe"
+    public static let logUnsubscribe = "log.unsubscribe"
 }
 
 /// The params of `terminal.open`.
@@ -106,6 +114,8 @@ public enum ControlPart {
     public static let agents = "agents"
     /// A `GroupList`. A server that manages workspaces always sends it, also with no groups.
     public static let groups = "groups"
+    /// A list of `JobWorkspace`: each workspace's processes, tests and checks.
+    public static let jobs = "jobs"
 }
 
 /// One of the serving Mac's agent definitions. An agent runs on the Mac that starts it.
