@@ -78,6 +78,15 @@ public final class WorkspaceStore {
     public private(set) var groups: GroupList?
     /// The serving Mac can manage its workspaces and groups over the channel.
     public var supportsManagement: Bool { groups != nil }
+    /// The serving Mac's processes, tests and checks, one entry per workspace. Nil until a
+    /// `jobs` part arrived; a Mac of 2.2.0 never sends one. Kept across a drop, as `groups` is.
+    public private(set) var jobs: [JobWorkspace]?
+    /// The serving Mac carries processes, tests, checks and their logs over the channel.
+    public var supportsJobs: Bool { jobs != nil }
+    /// The entry of one workspace, or nil without a `jobs` part or for a workspace it does not list.
+    public func jobs(of workspace: UUID) -> JobWorkspace? {
+        jobs?.first { $0.workspace == workspace }
+    }
     /// Every event of the server, in order, for one reader. Made once per store and finished
     /// when the store is deinitialized, so it outlives links and reconnects. Buffers the
     /// newest 256 events while nobody reads. Events are not state: a reconnect replays none,
@@ -307,6 +316,10 @@ public final class WorkspaceStore {
                 // Not a part that connects the store either.
                 guard let decoded = try? ControlJSON.decode(GroupList.self, from: value) else { return }
                 if groups != decoded { groups = decoded }
+            case ControlPart.jobs:
+                // Not a part that connects the store either.
+                guard let decoded = try? ControlJSON.decode([JobWorkspace].self, from: value) else { return }
+                if jobs != decoded { jobs = decoded }
             default:
                 return
             }
@@ -494,6 +507,33 @@ public final class WorkspaceStore {
     /// The folders of `path` on the serving Mac. A nil `path` starts at its user's home.
     public func listDirectory(_ path: String?, hidden: Bool = false) async throws -> DirectoryListing {
         try await call(ControlMethod.fsList, DirectoryListParams(path: path, hidden: hidden))
+    }
+
+    public func startJob(_ job: JobRef) async throws {
+        _ = try await request(ControlMethod.jobStart, params: Self.encoded(job))
+    }
+
+    public func stopJob(_ job: JobRef) async throws {
+        _ = try await request(ControlMethod.jobStop, params: Self.encoded(job))
+    }
+
+    public func restartJob(_ job: JobRef) async throws {
+        _ = try await request(ControlMethod.jobRestart, params: Self.encoded(job))
+    }
+
+    public func killJob(_ job: JobRef) async throws {
+        _ = try await request(ControlMethod.jobKill, params: Self.encoded(job))
+    }
+
+    public func clearLog(of job: JobRef) async throws {
+        _ = try await request(ControlMethod.jobClearLog, params: Self.encoded(job))
+    }
+
+    /// Starts every test of `workspace` that is not running. Returns how many started.
+    public func runAllTests(in workspace: UUID) async throws -> Int {
+        let result: RunAllTestsResult = try await call(ControlMethod.jobRunAllTests,
+                                                       WorkspaceJobsParams(workspace: workspace))
+        return result.started
     }
 
     private func call<Params: Encodable, Answer: Decodable>(_ method: String, _ params: Params) async throws -> Answer {

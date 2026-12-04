@@ -1663,4 +1663,147 @@ struct WorkspaceStoreTests {
         await link.settled()
         #expect(changes.all == ["groups"])
     }
+
+    // MARK: Jobs
+
+    nonisolated static let jobRef = JobRef(workspace: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!,
+                                           kind: .test, name: "unit")
+    nonisolated static let jobRefJSON =
+        #"{"kind":"test","name":"unit","workspace":"11111111-2222-3333-4444-555555555555"}"#
+
+    static func jobsPart(_ list: [JobWorkspace]) throws -> ControlMessage {
+        .state(part: ControlPart.jobs, value: try ControlJSON.encode(list))
+    }
+
+    static func jobWorkspace(_ id: UUID, tests: [String] = []) -> JobWorkspace {
+        JobWorkspace(workspace: id, processes: [],
+                     tests: tests.map { JobRow(name: $0, state: .idle, logEnd: 0) }, checks: [])
+    }
+
+    nonisolated static let jobCases: [Case] = [
+        Case(name: "startJob", act: { try await $0.startJob(WorkspaceStoreTests.jobRef) },
+             method: "job.start", params: jobRefJSON, answer: "{}"),
+        Case(name: "stopJob", act: { try await $0.stopJob(WorkspaceStoreTests.jobRef) },
+             method: "job.stop", params: jobRefJSON, answer: "{}"),
+        Case(name: "restartJob", act: { try await $0.restartJob(WorkspaceStoreTests.jobRef) },
+             method: "job.restart", params: jobRefJSON, answer: "{}"),
+        Case(name: "killJob", act: { try await $0.killJob(WorkspaceStoreTests.jobRef) },
+             method: "job.kill", params: jobRefJSON, answer: "{}"),
+        Case(name: "clearLog", act: { try await $0.clearLog(of: WorkspaceStoreTests.jobRef) },
+             method: "job.clear_log", params: jobRefJSON, answer: "{}"),
+        Case(name: "runAllTests", act: { _ = try await $0.runAllTests(in: WorkspaceStoreTests.jobRef.workspace) },
+             method: "job.run_all_tests", params: #"{"workspace":\#(rowAJSON)}"#, answer: #"{"started":3}"#),
+    ]
+
+    @Test(arguments: jobCases)
+    func eachJobRequestSendsItsMethodAndParams(_ c: Case) async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let act = c.act
+        let pending = Task { try await act(store) }
+        let sent = try #require(await request(1, on: link, after: 2))
+        #expect(sent.method == c.method)
+        #expect(sent.params == c.params)
+        link.deliver(Self.success(1, c.answer))
+        try await value(of: pending)
+    }
+
+    @Test(arguments: jobCases, ["invalid", "not-found"])
+    func eachJobRequestSurfacesTheServersError(_ c: Case, _ code: String) async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let act = c.act
+        let pending = Task { try await act(store) }
+        _ = await link.sent.first(2)
+        let refusal = ControlError(code: code, message: "The server's words.")
+        link.deliver(.response(id: 1, outcome: .failure(refusal)))
+        #expect(await failure(of: pending) == refusal)
+        #expect(h.store.state == .connected)
+    }
+
+    @Test func runAllTestsReturnsHowManyStarted() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let pending = Task { try await store.runAllTests(in: Self.jobRef.workspace) }
+        _ = await link.sent.first(2)
+        link.deliver(Self.success(1, #"{"started":4}"#))
+        #expect(try await value(of: pending) == 4)
+    }
+
+    @Test func anUnreadableAnswerOfRunAllTestsThrowsTheUnreadableAnswer() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let pending = Task { try await store.runAllTests(in: Self.jobRef.workspace) }
+        _ = await link.sent.first(2)
+        link.deliver(Self.success(1, #"{"nothing":1}"#))
+        #expect(await failure(of: pending) == WorkspaceStore.unreadableAnswer)
+        #expect(h.store.state == .connected)
+    }
+
+    @Test func aServerOfTwoPointTwoDoesNotSupportJobs() async throws {
+        let h = Harness()
+        let link = try await h.connected([Self.workspace("a")])
+        link.deliver(try Self.groupsPart(GroupList(groups: [], selected: nil)))
+        await link.settled()
+        #expect(h.store.jobs == nil)
+        #expect(!h.store.supportsJobs)
+        #expect(h.store.jobs(of: Self.jobRef.workspace) == nil)
+    }
+
+    @Test func aJobsPartSupportsJobsAndIsKeptAcrossADrop() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let list = [Self.jobWorkspace(Self.jobRef.workspace, tests: ["unit"])]
+        link.deliver(try Self.jobsPart(list))
+        await link.settled()
+        #expect(h.store.jobs == list)
+        #expect(h.store.supportsJobs)
+
+        link.close()
+        await link.settled()
+        await until { h.store.state != .connected }
+        #expect(h.store.state != .connected)
+        #expect(h.store.jobs == list)
+        #expect(h.store.supportsJobs)
+    }
+
+    @Test func aJobsPartThatDoesNotDecodeLeavesTheJobsAsTheyWere() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        link.deliver(.state(part: ControlPart.jobs, value: Data("7".utf8)))
+        await link.settled()
+        #expect(h.store.jobs == nil)
+        #expect(!h.store.supportsJobs)
+
+        let kept = [Self.jobWorkspace(Self.jobRef.workspace)]
+        link.deliver(try Self.jobsPart(kept))
+        link.deliver(.state(part: ControlPart.jobs, value: Data(#"[{"workspace":1}]"#.utf8)))
+        await link.settled()
+        #expect(h.store.jobs == kept)
+    }
+
+    @Test func aJobsPartAloneNeverConnectsTheStore() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        link.deliver(.hello(protocolVersion: Self.version))
+        link.deliver(try Self.jobsPart([]))
+        await link.settled()
+        #expect(h.store.state == .connecting)
+        #expect(h.store.supportsJobs)
+    }
+
+    @Test func jobsOfAWorkspaceAreFoundForAListedOneOnly() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let listed = Self.jobWorkspace(Self.jobRef.workspace, tests: ["unit"])
+        link.deliver(try Self.jobsPart([listed]))
+        await link.settled()
+        #expect(h.store.jobs(of: Self.jobRef.workspace) == listed)
+        #expect(h.store.jobs(of: UUID()) == nil)
+    }
 }
