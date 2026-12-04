@@ -29,8 +29,12 @@ public struct LogLines: Equatable, Sendable {
 
     /// Applies one message. A `from` beyond the end (a gap, which a correct server never
     /// sends) drops what is held and starts at `from`; a `from` below `first` is treated as
-    /// `first`.
+    /// `first`. A message with a negative number, or whose lines would be numbered past
+    /// `Int.max`, is ignored.
     public mutating func apply(_ chunk: LogChunk) {
+        guard chunk.first >= 0, chunk.from >= 0,
+              !max(first, chunk.first, chunk.from).addingReportingOverflow(chunk.lines.count).overflow
+        else { return }
         if chunk.first > first {
             texts.removeFirst(min(chunk.first - first, texts.count))
             first = chunk.first
@@ -66,9 +70,16 @@ public struct LogLines: Equatable, Sendable {
 public final class LogFeed {
     public let job: JobRef
     public private(set) var lines: [LogFeedLine] = []
-    /// True from `start()` until the first `log` message of the current subscription.
+    /// True while the feed waits for the first `log` message of a subscription: from
+    /// `start()` on a store that has a `jobs` part, and again after a drop until the next
+    /// subscription's first message. False once that message arrived, after a refusal, when
+    /// `gone`, after `stop()`, and on a store that has no `jobs` part (also one that has not
+    /// connected yet). After `WorkspaceStore.stop()` a started feed keeps what it showed,
+    /// `loading` included, as the store keeps its state, so a view gates on the store's
+    /// state first.
     public private(set) var loading = false
-    /// The serving Mac no longer has this job (a `log` with `gone`, or `not-found` on subscribing).
+    /// The serving Mac no longer has this job (a `log` with `gone`, or `not-found` on
+    /// subscribing). A `log` message with `gone` changes no lines: the feed keeps what it held.
     public private(set) var gone = false
     /// The server's words when it refused the subscription for another reason (the ninth one).
     public private(set) var error: String?
@@ -133,6 +144,7 @@ public final class LogFeed {
             return
         }
         loading = true
+        error = nil
         attempt += 1
         do {
             try store.subscribeLog(self, attempt: attempt)
@@ -149,7 +161,6 @@ public final class LogFeed {
         subscribing = false
         subscription = id
         fresh = true
-        error = nil
         return true
     }
 
@@ -170,6 +181,12 @@ public final class LogFeed {
 
     /// A `log` message of the live subscription.
     func receive(_ chunk: LogChunk) {
+        if chunk.gone {
+            gone = true
+            loading = false
+            subscription = nil
+            return
+        }
         if fresh {
             log = LogLines()
             fresh = false
@@ -177,10 +194,6 @@ public final class LogFeed {
         log.apply(chunk)
         lines = log.identified
         loading = false
-        if chunk.gone {
-            gone = true
-            subscription = nil
-        }
     }
 
     /// The store let go of its link: the subscription is gone with it.

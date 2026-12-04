@@ -7,7 +7,8 @@ public enum JobKind: String, Codable, Sendable, CaseIterable {
     case process, test, check
 }
 
-/// Where a job is in its run. A state this version does not know reads as `idle`.
+/// Where a job is in its run. A `JobRow` reads a state this version does not know as
+/// `idle`; decoding a `JobState` on its own fails for one.
 public enum JobState: String, Codable, Sendable {
     case idle, starting, running, stopping, finished, failed, orphaned
 }
