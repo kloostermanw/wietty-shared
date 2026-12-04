@@ -302,7 +302,9 @@ struct LogFeedTests {
         let feed = h.store.log(of: Self.job)
         feed.start()
         link.deliver(Self.subscribed(4))
-        link.deliver(Self.log(4, first: 0, from: 0, ["old a", "old b"]))
+        // Held at higher numbers than the restarted server's, so only a feed that starts over
+        // shows "new" as line 0: applied on top of the old lines it would land at line 40.
+        link.deliver(Self.log(4, first: 40, from: 40, ["old a", "old b"]))
         await link.settled()
         #expect(!feed.loading)
 
