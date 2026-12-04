@@ -24,6 +24,10 @@ struct ControlCodecTests {
         .state(part: "later", value: json("true")),
         .event(name: "bell", value: json(#"{"terminal":"11111111-2222-3333-4444-555555555555"}"#)),
         .event(name: "later", value: json("{}")),
+        .log(LogChunk(subscription: 1, first: 0, from: 0, lines: ["one", "two"])),
+        .log(LogChunk(subscription: 2, first: 10, from: 12, lines: ["a \"q\" \\ \t \u{1}", "\u{1F600} é"], gone: true)),
+        .log(LogChunk(subscription: 3, first: 0, from: 0, lines: [])),
+        .log(LogChunk(subscription: 4, first: 0, from: 0, lines: [String(repeating: "\"", count: 8192)])),
     ]
 
     // MARK: Round trips
@@ -413,5 +417,63 @@ struct ControlCodecTests {
         #expect(ControlCodec.message(fromText: #"{"type":"event","name":"bell"}"#) == nil)
         #expect(ControlCodec.message(fromText: #"{"type":"event","value":{}}"#) == nil)
         #expect(ControlCodec.message(fromText: #"{"type":"event","name":3,"value":{}}"#) == nil)
+    }
+
+    // MARK: The log message
+
+    @Test func aLogMessageIsWrittenAsTheSpecSays() {
+        let plain = ControlMessage.log(LogChunk(subscription: 1, first: 2, from: 3, lines: ["a", "b\n"]))
+        #expect(ControlCodec.text(for: plain) == #"{"type":"log","subscription":1,"first":2,"from":3,"lines":["a","b\n"]}"#)
+        let gone = ControlMessage.log(LogChunk(subscription: 1, first: 2, from: 3, lines: [], gone: true))
+        #expect(ControlCodec.text(for: gone) == #"{"type":"log","subscription":1,"first":2,"from":3,"lines":[],"gone":true}"#)
+    }
+
+    @Test func goneAbsentReadsFalseAndAnUnknownMemberIsIgnored() {
+        let text = #"{"type":"log","subscription":1,"first":0,"from":0,"lines":["x"],"later":{"a":1}}"#
+        #expect(ControlCodec.message(fromText: text) == .log(LogChunk(subscription: 1, first: 0, from: 0, lines: ["x"])))
+    }
+
+    @Test(arguments: [
+        #"{"type":"log","subscription":1,"first":0,"lines":[]}"#,
+        #"{"type":"log","subscription":1,"from":0,"lines":[]}"#,
+        #"{"type":"log","first":0,"from":0,"lines":[]}"#,
+        #"{"type":"log","subscription":1,"first":0,"from":0}"#,
+        #"{"type":"log","subscription":"1","first":0,"from":0,"lines":[]}"#,
+        #"{"type":"log","subscription":1,"first":0,"from":0,"lines":"x"}"#,
+        #"{"type":"log","subscription":1,"first":0,"from":0,"lines":[1]}"#,
+        #"{"type":"log","subscription":1,"first":0,"from":0,"lines":[],"gone":"yes"}"#,
+    ])
+    func aLogMessageWithAFieldMissingOrOfTheWrongKindIsNoMessage(text: String) {
+        #expect(ControlCodec.message(fromText: text) == nil)
+    }
+
+    @Test func aMessageOfATypeNobodyKnowsStillReadsAsNil() {
+        #expect(ControlCodec.message(fromText: #"{"type":"telemetry","subscription":1}"#) == nil)
+    }
+
+    @Test func aLineOfEveryEscapeSurvivesBothFramings() throws {
+        let lines = ["q\"b\\s/", "ctl \u{0}\u{1F}\u{7F}", "emoji \u{1F600}\u{1F468}\u{200D}\u{1F469}", "tab\tnl\ncr\r"]
+        let message = ControlMessage.log(LogChunk(subscription: 9, first: 1, from: 1, lines: lines))
+        #expect(ControlCodec.message(fromText: ControlCodec.text(for: message)) == message)
+        let frame = try ControlCodec.socketFrame(for: message)
+        #expect(ControlCodec.message(fromSocketPayload: Array(frame.dropFirst(5))) == message)
+    }
+
+    // MARK: jsonStringSize
+
+    @Test(arguments: [
+        "", "plain text", "a \"quote\"", "back\\slash", "tab\tnl\ncr\r", "\u{0}\u{1}\u{1F}\u{20}",
+        "\u{7F}", "caf\u{E9}", "\u{20AC}", "\u{1F600}", "mixed \u{1F600} \"\\ \u{1} \u{E9}",
+        "/slash/",
+    ])
+    func jsonStringSizeIsTheBytesOfTheQuotedString(text: String) {
+        #expect(ControlCodec.jsonStringSize(text) == ControlCodec.quoted(text).utf8.count)
+    }
+
+    @Test func jsonStringSizeHoldsForEveryScalarBelowTheSurrogates() {
+        for value in UInt32(0)..<0x800 {
+            let text = String(Unicode.Scalar(value)!)
+            #expect(ControlCodec.jsonStringSize(text) == ControlCodec.quoted(text).utf8.count)
+        }
     }
 }

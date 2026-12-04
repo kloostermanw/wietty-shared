@@ -6,6 +6,10 @@ public enum ControlProtocol {
     public static let version = 1
     /// The most bytes one message's JSON may have, on either transport.
     public static let maxMessageSize = 4 * 1024 * 1024
+    /// The most bytes the JSON of one `log` message may have.
+    public static let maxLogMessageSize = 1024 * 1024
+    /// The most log subscriptions one connection may hold.
+    public static let maxLogSubscriptions = 8
 }
 
 /// Why a request was not carried out.
@@ -40,4 +44,6 @@ public enum ControlMessage: Equatable, Sendable {
     /// not state: a client that connects later never gets the ones it missed. `name` is
     /// any string, and `ControlEvent` reads the ones this version knows.
     case event(name: String, value: Data)
+    /// Lines of a job's log, server to client, for a subscription made with `log.subscribe`.
+    case log(LogChunk)
 }

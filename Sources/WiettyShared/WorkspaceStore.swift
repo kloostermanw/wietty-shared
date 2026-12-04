@@ -317,6 +317,9 @@ public final class WorkspaceStore {
             guard let request = inFlight.removeValue(forKey: id) else { return }
             request.timeout.cancel()
             request.continuation.resume(with: outcome.mapError { $0 as any Error })
+        case .message(.log):
+            // Task 3 routes a `log` message to the `LogFeed` of its subscription.
+            break
         case .message(.request), .unparsed:
             break
         case .closed:
