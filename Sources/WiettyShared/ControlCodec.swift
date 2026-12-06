@@ -65,6 +65,10 @@ public enum ControlCodec {
             return Array(#"{"type":"state","part":\#(quoted(part)),"value":"#.utf8) + value + [closeBrace]
         case let .event(name, value):
             return Array(#"{"type":"event","name":\#(quoted(name)),"value":"#.utf8) + value + [closeBrace]
+        case .log(let chunk):
+            let lines = chunk.lines.map(quoted).joined(separator: ",")
+            let gone = chunk.gone ? #","gone":true"# : ""
+            return Array(#"{"type":"log","subscription":\#(chunk.subscription),"first":\#(chunk.first),"from":\#(chunk.from),"lines":[\#(lines)]\#(gone)}"#.utf8)
         }
     }
 
@@ -85,6 +89,20 @@ public enum ControlCodec {
             }
         }
         return out + "\""
+    }
+
+    /// The bytes `text` takes as a JSON string in a message this codec writes, quotes
+    /// included. It equals `quoted(text).utf8.count` and builds no string.
+    public static func jsonStringSize(_ text: String) -> Int {
+        var size = 2
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\"", "\\", "\n", "\r", "\t": size += 2
+            case _ where scalar.value < 0x20: size += 6
+            default: size += UTF8.width(scalar)
+            }
+        }
+        return size
     }
 
     // MARK: Reading
@@ -147,6 +165,8 @@ public enum ControlCodec {
         case .event(let name):
             guard let value = members.object("value") else { return nil }
             return .event(name: name, value: value)
+        case let .log(subscription, first, from, lines, gone):
+            return .log(LogChunk(subscription: subscription, first: first, from: from, lines: lines, gone: gone))
         case .unknown:
             return nil
         }
@@ -160,10 +180,11 @@ public enum ControlCodec {
         case response(id: Int, error: ControlError?)
         case state(part: String)
         case event(name: String)
+        case log(subscription: Int, first: Int, from: Int, lines: [String], gone: Bool)
         case unknown
 
         private enum Key: String, CodingKey {
-            case type, `protocol`, id, method, error, part, name
+            case type, `protocol`, id, method, error, part, name, subscription, first, from, lines, gone
         }
 
         init(from decoder: Decoder) throws {
@@ -184,6 +205,12 @@ public enum ControlCodec {
                 self = .state(part: try container.decode(String.self, forKey: .part))
             case "event":
                 self = .event(name: try container.decode(String.self, forKey: .name))
+            case "log":
+                self = .log(subscription: try container.decode(Int.self, forKey: .subscription),
+                            first: try container.decode(Int.self, forKey: .first),
+                            from: try container.decode(Int.self, forKey: .from),
+                            lines: try container.decode([String].self, forKey: .lines),
+                            gone: try container.decodeIfPresent(Bool.self, forKey: .gone) ?? false)
             default:
                 self = .unknown
             }

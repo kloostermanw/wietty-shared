@@ -78,6 +78,15 @@ public final class WorkspaceStore {
     public private(set) var groups: GroupList?
     /// The serving Mac can manage its workspaces and groups over the channel.
     public var supportsManagement: Bool { groups != nil }
+    /// The serving Mac's processes, tests and checks, one entry per workspace. Nil until a
+    /// `jobs` part arrived; a Mac of 2.2.0 never sends one. Kept across a drop, as `groups` is.
+    public private(set) var jobs: [JobWorkspace]?
+    /// The serving Mac carries processes, tests, checks and their logs over the channel.
+    public var supportsJobs: Bool { jobs != nil }
+    /// The entry of one workspace, or nil without a `jobs` part or for a workspace it does not list.
+    public func jobs(of workspace: UUID) -> JobWorkspace? {
+        jobs?.first { $0.workspace == workspace }
+    }
     /// Every event of the server, in order, for one reader. Made once per store and finished
     /// when the store is deinitialized, so it outlives links and reconnects. Buffers the
     /// newest 256 events while nobody reads. Events are not state: a reconnect replays none,
@@ -106,14 +115,25 @@ public final class WorkspaceStore {
     @ObservationIgnored private var greeted = false
     @ObservationIgnored private var nextRequestId = 1
     @ObservationIgnored private var inFlight: [Int: InFlight] = [:]
+    /// Every feed `log(of:)` made that is still held by someone.
+    @ObservationIgnored private var logFeeds: [WeakLogFeed] = []
+    /// The live log subscriptions of the current link, by their id. Cleared when the link
+    /// is let go of: ids restart per connection.
+    @ObservationIgnored private var logSubscriptions: [Int: WeakLogFeed] = [:]
     /// The probe and the retry after a drop. Internal so a test can wait for its end.
     @ObservationIgnored private(set) var recovery: Task<Void, Never>?
     /// The deadline of the current link's handshake. Internal for the same reason.
     @ObservationIgnored private(set) var handshake: Task<Void, Never>?
 
     private struct InFlight {
-        let continuation: CheckedContinuation<Data, any Error>
+        /// Told the outcome as the store reads it: a response within the job that reads
+        /// it, so before the link's next message is handled.
+        let answered: (Result<Data, ControlError>) -> Void
         let timeout: Task<Void, Never>
+    }
+
+    private struct WeakLogFeed {
+        weak var feed: LogFeed?
     }
 
     // MARK: The errors the store makes
@@ -264,9 +284,11 @@ public final class WorkspaceStore {
         let failed = inFlight.values
         inFlight = [:]
         old?.stop()
+        logSubscriptions = [:]
+        for feed in liveLogFeeds() { feed.linkReleased() }
         for request in failed {
             request.timeout.cancel()
-            request.continuation.resume(throwing: Self.connectionLost)
+            request.answered(.failure(Self.connectionLost))
         }
     }
 
@@ -296,9 +318,13 @@ public final class WorkspaceStore {
             case ControlPart.workspaces:
                 guard let decoded = try? ControlJSON.decode([Workspace].self, from: value) else { return }
                 if workspaces != decoded { workspaces = decoded }
+                let connects = state != .connected
                 setState(.connected)
                 handshake?.cancel()
                 handshake = nil
+                if connects {
+                    for feed in liveLogFeeds() { feed.subscribeIfDue() }
+                }
             case ControlPart.agents:
                 // Not a part that connects the store: only `workspaces` does.
                 guard let decoded = try? ControlJSON.decode([Agent].self, from: value) else { return }
@@ -307,6 +333,16 @@ public final class WorkspaceStore {
                 // Not a part that connects the store either.
                 guard let decoded = try? ControlJSON.decode(GroupList.self, from: value) else { return }
                 if groups != decoded { groups = decoded }
+            case ControlPart.jobs:
+                // Not a part that connects the store either.
+                guard let decoded = try? ControlJSON.decode([JobWorkspace].self, from: value) else { return }
+                let arrives = jobs == nil
+                if jobs != decoded { jobs = decoded }
+                // A server sends `jobs` before `workspaces`; one that sends it later still
+                // lets a started feed subscribe.
+                if arrives, state == .connected {
+                    for feed in liveLogFeeds() { feed.subscribeIfDue() }
+                }
             default:
                 return
             }
@@ -316,7 +352,13 @@ public final class WorkspaceStore {
         case .message(.response(let id, let outcome)):
             guard let request = inFlight.removeValue(forKey: id) else { return }
             request.timeout.cancel()
-            request.continuation.resume(with: outcome.mapError { $0 as any Error })
+            request.answered(outcome)
+        case .message(.log(let chunk)):
+            // A message of a subscription this link does not hold (one stopped, or one of
+            // an earlier connection whose id was reused) is dropped.
+            guard greeted, let feed = logSubscriptions[chunk.subscription]?.feed else { return }
+            if chunk.gone { logSubscriptions[chunk.subscription] = nil }
+            feed.receive(chunk)
         case .message(.request), .unparsed:
             break
         case .closed:
@@ -493,6 +535,44 @@ public final class WorkspaceStore {
         try await call(ControlMethod.fsList, DirectoryListParams(path: path, hidden: hidden))
     }
 
+    /// Starts a job: a process starts, a test runs, and a check runs now, past its cache.
+    /// Throws `invalid` for a job that is running or cannot start, and `not-found` for a
+    /// workspace or definition that does not exist.
+    public func startJob(_ job: JobRef) async throws {
+        _ = try await request(ControlMethod.jobStart, params: Self.encoded(job))
+    }
+
+    /// Stops a process (its stop command, or the signal ladder), or cancels a test or a
+    /// check. Throws `not-found` for a workspace or definition that does not exist.
+    public func stopJob(_ job: JobRef) async throws {
+        _ = try await request(ControlMethod.jobStop, params: Self.encoded(job))
+    }
+
+    /// Restarts a process. A process only: a test or a check throws `invalid`, and a
+    /// workspace or definition that does not exist `not-found`.
+    public func restartJob(_ job: JobRef) async throws {
+        _ = try await request(ControlMethod.jobRestart, params: Self.encoded(job))
+    }
+
+    /// Ends a job with SIGKILL. Throws `not-found` for a workspace or definition that does
+    /// not exist.
+    public func killJob(_ job: JobRef) async throws {
+        _ = try await request(ControlMethod.jobKill, params: Self.encoded(job))
+    }
+
+    /// Clears the job's log. Its line numbers go on from where they were. Throws
+    /// `not-found` for a workspace or definition that does not exist.
+    public func clearLog(of job: JobRef) async throws {
+        _ = try await request(ControlMethod.jobClearLog, params: Self.encoded(job))
+    }
+
+    /// Starts every test of `workspace` that is not running. Returns how many started.
+    public func runAllTests(in workspace: UUID) async throws -> Int {
+        let result: RunAllTestsResult = try await call(ControlMethod.jobRunAllTests,
+                                                       WorkspaceJobsParams(workspace: workspace))
+        return result.started
+    }
+
     private func call<Params: Encodable, Answer: Decodable>(_ method: String, _ params: Params) async throws -> Answer {
         let data = try await request(method, params: Self.encoded(params))
         guard let answer = try? ControlJSON.decode(Answer.self, from: data) else { throw Self.unreadableAnswer }
@@ -507,6 +587,20 @@ public final class WorkspaceStore {
     /// Sends one request on the current link and waits for its response, its timeout or
     /// the end of the link. Internal so a test can send a request no action makes.
     func request(_ method: String, params: Data) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            do {
+                try send(method, params: params) { continuation.resume(with: $0.mapError { $0 as any Error }) }
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+
+    /// Sends one request on the current link and tells `answered` its response, its
+    /// timeout or the end of the link, once. Throws, and sends nothing, when there is no
+    /// link or the request is too large.
+    private func send(_ method: String, params: Data,
+                      answered: @escaping (Result<Data, ControlError>) -> Void) throws {
         guard let link else { throw Self.noConnection }
         let id = nextRequestId
         let message = ControlMessage.request(id: id, method: method, params: params)
@@ -519,19 +613,74 @@ public final class WorkspaceStore {
         let generation = generation
         let requestTimeout = requestTimeout
         let sleep = sleep
-        return try await withCheckedThrowingContinuation { continuation in
-            let timeout = Task { @MainActor [weak self] in
-                guard (try? await sleep(requestTimeout)) != nil else { return }
-                self?.timedOut(id, of: generation)
-            }
-            inFlight[id] = InFlight(continuation: continuation, timeout: timeout)
-            link.send(message)
+        let timeout = Task { @MainActor [weak self] in
+            guard (try? await sleep(requestTimeout)) != nil else { return }
+            self?.timedOut(id, of: generation)
         }
+        inFlight[id] = InFlight(answered: answered, timeout: timeout)
+        link.send(message)
     }
 
     private func timedOut(_ id: Int, of generation: Int) {
         guard generation == self.generation, let request = inFlight.removeValue(forKey: id) else { return }
-        request.continuation.resume(throwing: Self.timedOut)
+        request.answered(.failure(Self.timedOut))
         dropped()
+    }
+
+    // MARK: Logs
+
+    /// A feed of one job's log. It does nothing until `start()`. The store holds it weakly.
+    public func log(of job: JobRef) -> LogFeed {
+        let feed = LogFeed(job: job, store: self)
+        logFeeds.removeAll { $0.feed == nil }
+        logFeeds.append(WeakLogFeed(feed: feed))
+        return feed
+    }
+
+    private func liveLogFeeds() -> [LogFeed] {
+        logFeeds.removeAll { $0.feed == nil }
+        return logFeeds.compactMap(\.feed)
+    }
+
+    /// Sends `log.subscribe` for `feed`. Its answer is dealt with as it is read, so the
+    /// subscription is known before the `log` messages that follow the response are.
+    func subscribeLog(_ feed: LogFeed, attempt: Int) throws {
+        try send(ControlMethod.logSubscribe, params: Self.encoded(feed.job)) { [weak self, weak feed] outcome in
+            guard let self else { return }
+            switch outcome {
+            case .success(let data):
+                guard let result = try? ControlJSON.decode(LogSubscribeResult.self, from: data) else {
+                    feed?.refused(Self.unreadableAnswer, attempt: attempt)
+                    return
+                }
+                if let feed, feed.subscribed(result.subscription, attempt: attempt) {
+                    self.logSubscriptions[result.subscription] = WeakLogFeed(feed: feed)
+                } else {
+                    // Stopped, started again or released while the subscribe was in flight.
+                    self.unsubscribeLog(result.subscription)
+                }
+            case .failure(let refusal):
+                feed?.refused(refusal, attempt: attempt)
+            }
+        }
+    }
+
+    /// Sends `log.unsubscribe` and ignores its answer.
+    func unsubscribeLog(_ subscription: Int) {
+        logSubscriptions[subscription] = nil
+        guard let params = try? Self.encoded(LogUnsubscribeParams(subscription: subscription)) else { return }
+        try? send(ControlMethod.logUnsubscribe, params: params) { _ in }
+    }
+
+    /// A feed was released while subscribed. Only an entry whose feed is gone is
+    /// unsubscribed: after a drop the table was cleared and the id may name another feed's
+    /// subscription on the new link.
+    func logFeedReleased(subscription: Int) {
+        // The task that calls this runs after the feed's deinit, and a drop and a reconnect
+        // may come in between: the table is cleared then, and the new connection numbers its
+        // subscriptions from 1 again, so the same id may now be another feed's. Only an entry
+        // whose feed is gone is this one.
+        guard let entry = logSubscriptions[subscription], entry.feed == nil else { return }
+        unsubscribeLog(subscription)
     }
 }
