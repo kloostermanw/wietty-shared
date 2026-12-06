@@ -42,12 +42,12 @@ swift test
 
 ## SwiftUI note
 
-`WorkspaceStore`, `WorkspaceStoresController`, `RemoteConnectionsStore`, `DirectoryBrowserModel`
-and `LogFeed` use the `@Observable` macro. A view that reads one of them is redrawn when what it
-read changes, also when it reached a store through `WorkspaceStoresController.stores`, so no
-subview per store is needed. Hold one with `@State` or pass it as a plain property. `@ObservedObject`, `@StateObject` and `@EnvironmentObject`
-do not accept these types: `RemoteConnectionsStore` was an `ObservableObject` before 2.0.0, and a
-consumer that held it that way has to change.
+`WorkspaceStore`, `WorkspaceStoresController`, `RemoteConnectionsStore`, `DirectoryBrowserModel` and
+`LogFeed` use the `@Observable` macro. A view that reads one of them is redrawn when what it read
+changes, also when it reached a store through `WorkspaceStoresController.stores`, so no subview per
+store is needed. Hold one with `@State` or pass it as a plain property. `@ObservedObject`,
+`@StateObject` and `@EnvironmentObject` do not accept these types: `RemoteConnectionsStore` was an
+`ObservableObject` before 2.0.0, and a consumer that held it that way has to change.
 
 ## Consuming this package
 
@@ -225,17 +225,18 @@ not know, and a 2.2.0 client decodes a 2.1.0 server's state, with the defaults b
   `listDirectory(_:hidden:)`. The two creates answer with the new id, and `listDirectory`
   with a `DirectoryListing` of the folders (`DirectoryEntry`: its name, whether it holds a `.git`
   or a `wietty.json`, and the workspace already at that path).
-- `DirectoryBrowserModel`, for both apps' folder pickers. It holds the `listing`, the last
-  `error` (the server's message, cleared by the next call that succeeds), `loading`, the
-  `selection` (an entry's name, or nil for the folder itself), the `typedPath` of the path field
-  and `showsHidden` (a change lists the folder again). `start()`, `open(_:)`, `enter(_:)`, `up()`
-  and `goToTyped()` list; `add()` creates a workspace at `target` (the selected entry, else the
-  listed folder) and answers with its id, or sets `error` and answers nil. It also answers nil,
-  asking the server nothing, when `canAdd` is false. `canAdd` is false while loading or adding,
-  with no listing, for a selection that names no entry, and for a folder the listings seen so far
-  showed as a workspace or this model added. An answer to a listing that comes after a later one
-  was asked for is dropped. The model is made with two closures, or with `init(store:)`, which
-  wires them to `listDirectory(_:hidden:)` and `createWorkspace(at:)`. It is `@MainActor` and imports no UI framework.
+- `DirectoryBrowserModel`, for both apps' folder pickers. It holds the `listing`, the last `error`
+  (the server's message, cleared by the next call that succeeds), `loading`, the `selection` (an
+  entry's name, or nil for the folder itself), the `typedPath` of the path field and `showsHidden`
+  (a change lists the folder again). `start()`, `open(_:)`, `enter(_:)`, `up()` and `goToTyped()`
+  list; `add()` creates a workspace at `target` (the selected entry, else the listed folder) and
+  answers with its id, or sets `error` and answers nil. It also answers nil, asking the server
+  nothing, when `canAdd` is false. `canAdd` is false while loading or adding, with no listing, for a
+  selection that names no entry, and for a folder the listings seen so far showed as a workspace or
+  this model added. An answer to a listing that comes after a later one was asked for is dropped.
+  The model is made with two closures, or with `init(store:)`, which wires them to
+  `listDirectory(_:hidden:)` and `createWorkspace(at:)`. It is `@MainActor` and imports no UI
+  framework.
 
 Nothing breaks a build: no case was added to an existing enum.
 
@@ -253,7 +254,9 @@ no `jobs` part, so `supportsJobs` is false and it offers nothing of this release
   `stopping`, `finished`, `failed` or `orphaned`; a state this version does not know reads as
   `idle`), `exitCode` (only with `failed`, and -1 for a launch that was blocked or refused), `kind`
   (processes only: `long_running`, `daemon` or `short_running`), `logEnd` (the number after the
-  last line of its log, so a client sees new output without subscribing), and, for a check,
+  last line of its log, so a client sees new output without subscribing; while only a log moves, a
+  server sends the part at most four times a second, so `logEnd` can be up to 250 ms behind a
+  `log` message), and, for a check,
   `actionNeeded`, `message` and `detail` (all nil before its first run). `JobRef` names one
   definition by its `workspace`, its `kind` (`JobKind`: `process`, `test` or `check`) and its
   `name`. It never carries a command, and no method does.
@@ -266,18 +269,18 @@ no `jobs` part, so `supportsJobs` is false and it offers nothing of this release
   definition does not exist; `invalid` is a start of something running, a restart of a test or a
   check, or a ninth subscription. The messages are the server's own words and never repeat the
   name that was sent.
-- The `log` message (`ControlMessage.log`, `LogChunk`): `subscription`, `first`, `from`, `lines`
-  and `gone` (absent on the wire unless true). The rule: a client holds lines numbered from
-  `first` on, and on each message it drops every line below `first`, then replaces every line
-  from `from` on with `lines` (`lines[0]` is line `from`). That one rule covers the history (the
-  first message after the response, with `from` equal to `first`), appended output, the
-  overwritten open line, the trimming of the oldest lines and a clear. A line keeps its number for
-  the life of the job on the serving Mac, a clear included, so `logEnd` only grows. A message with
-  `gone` is the last of its subscription: the job no longer exists, and the server has dropped
-  the subscription. A client changes no lines for it and keeps what it held. The JSON of one message stays under 1 MiB (`ControlProtocol.maxLogMessageSize`),
-  so the history and a burst of output come as many messages as that takes, in order. A connection
-  holds at most 8 subscriptions (`ControlProtocol.maxLogSubscriptions`), and every subscription
-  ends with its connection.
+- The `log` message (`ControlMessage.log`, `LogChunk`): `subscription`, `first`, `from`, `lines` and
+  `gone` (absent on the wire unless true). The rule: a client holds lines numbered from `first` on,
+  and on each message it drops every line below `first`, then replaces every line from `from` on
+  with `lines` (`lines[0]` is line `from`). That one rule covers the history (the first message
+  after the response, with `from` equal to `first`), appended output, the overwritten open line, the
+  trimming of the oldest lines and a clear. A line keeps its number for the life of the job on the
+  serving Mac, a clear included, so `logEnd` only grows. A message with `gone` is the last of its
+  subscription: the job no longer exists, and the server has dropped the subscription. A client
+  changes no lines for it and keeps what it held. The JSON of one message stays under 1 MiB
+  (`ControlProtocol.maxLogMessageSize`), so the history and a burst of output come as many messages
+  as that takes, in order. A connection holds at most 8 subscriptions
+  (`ControlProtocol.maxLogSubscriptions`), and every subscription ends with its connection.
 - On `WorkspaceStore`: `jobs` (nil until a `jobs` part arrives, replaced by every part and kept
   across a drop), `jobs(of:)` (the entry of one workspace), `supportsJobs`, the six requests
   `startJob(_:)`, `stopJob(_:)`, `restartJob(_:)`, `killJob(_:)`, `clearLog(of:)` and
@@ -285,22 +288,22 @@ no `jobs` part, so `supportsJobs` is false and it offers nothing of this release
 - `LogFeed`, made by `log(of:)` and held weakly by its store. It does nothing until `start()`.
   Started, it subscribes whenever the store is `.connected` to a Mac with `supportsJobs`: at once,
   or when the store connects, also when its `jobs` part comes after the store connected. It holds
-  `lines` (`LogFeedLine`, whose `id` is the line's number), `loading`, `gone` (a `log` with
-  `gone`, which changes no lines, or `not-found` on subscribing; the feed does not subscribe
-  again) and `error` (the server's message when it refused the subscription for another reason,
-  as the ninth one; cleared when the feed tries again). `loading` is true while the feed waits
-  for the first `log` message of a subscription: from `start()` on a store that has a `jobs`
-  part, and again after a drop until the next subscription's first message. It is false once that
-  message arrived, after a refusal, when `gone`, after `stop()`, and on a store that has no `jobs`
-  part (also one that has not connected yet). After a drop the feed keeps its lines on screen, is
-  `loading` again, and subscribes again once the store is `.connected`, also after a refusal. A
-  `timeout` on subscribing takes the connection with it and is handled as a drop. After
-  `WorkspaceStore.stop()` a started feed keeps what it showed, `loading` included, as the store
-  keeps its state, so a view gates on the store's state first. The first message of every subscription replaces the lines it
-  held, so a Mac that restarted and numbers from 0 again shows only its own lines. `stop()`
-  unsubscribes, also a subscribe whose answer has not arrived yet, which is unsubscribed when it
-  does. The feed is `@MainActor` and imports no UI framework. `LogLines` is the rule of a `log`
-  message as a plain value, which `LogFeed` applies and nothing else.
+  `lines` (`LogFeedLine`, whose `id` is the line's number), `loading`, `gone` (a `log` with `gone`,
+  which changes no lines, or `not-found` on subscribing; the feed does not subscribe again) and
+  `error` (the server's message when it refused the subscription for another reason, as the ninth
+  one; cleared when the feed tries again). `loading` is true while the feed waits for the first
+  `log` message of a subscription: from `start()` on a store that has a `jobs` part, and again after
+  a drop until the next subscription's first message. It is false once that message arrived, after a
+  refusal, when `gone`, after `stop()`, and on a store that has no `jobs` part (also one that has
+  not connected yet). After a drop the feed keeps its lines on screen, is `loading` again, and
+  subscribes again once the store is `.connected`, also after a refusal. A `timeout` on subscribing
+  takes the connection with it and is handled as a drop. After `WorkspaceStore.stop()` a started
+  feed keeps what it showed, `loading` included, as the store keeps its state, so a view gates on
+  the store's state first. The first message of every subscription replaces the lines it held, so a
+  Mac that restarted and numbers from 0 again shows only its own lines. `stop()` unsubscribes, also
+  a subscribe whose answer has not arrived yet, which is unsubscribed when it does. The feed is
+  `@MainActor` and imports no UI framework. `LogLines` is the rule of a `log` message as a plain
+  value, which `LogFeed` applies and nothing else.
 
 One change can break a build: `ControlMessage` has a new case, `log`, so a client that switches
 over `ControlMessage` exhaustively without a default must handle it. Code that only builds against
