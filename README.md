@@ -18,7 +18,7 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
 | `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
 | `ControlEvent`, `ProgramStatus`, `Agent` | What a server tells every connection as it happens (bell, notification, program status, attention cleared, show terminal), the status of a row's program, and one of the serving Mac's agents |
-| `WorkspaceStore` | One Mac's workspaces, groups, agents, jobs and events, the actions on their terminals and jobs, and the management of workspaces and groups, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
+| `WorkspaceStore` | One Mac's workspaces, groups, agents, jobs, config and events, the actions on their terminals and jobs, the management of workspaces and groups, and the reading and editing of each workspace's config, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
 | `DirectoryBrowserModel` | What a folder picker needs to browse the serving Mac's folders and add one as a workspace (2.2.0), with no view in it |
 | `LogFeed`, `LogLines`, `LogFeedLine` | A feed of one job's log for a view that shows it, and the rule of a `log` message as a plain value (2.3.0), with no view in it |
 | `WorkspaceStoresController` | Maps saved connections to live `WorkspaceStore`s |
