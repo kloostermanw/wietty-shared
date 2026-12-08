@@ -594,9 +594,9 @@ public final class WorkspaceStore {
     // MARK: Config
 
     /// Approves the lines of the workspace's `wietty.json` that wait for approval. Send the
-    /// lines you showed (`config(of:).pending`): the server approves exactly those. Throws
-    /// `invalid` when sync is off or the file cannot be read, and `not-found` for a workspace
-    /// that does not exist.
+    /// lines you showed (`config(of:).pending`): the server approves exactly those. With
+    /// nothing pending it does nothing and succeeds. Throws `not-found` for a workspace that
+    /// does not exist.
     public func approveConfig(of workspace: UUID, commands: [String]) async throws {
         _ = try await request(ControlMethod.configApprove,
                               params: Self.encoded(ConfigApproveParams(workspace: workspace, commands: commands)))
