@@ -545,4 +545,20 @@ struct WorkspaceManagementFieldsTests {
         let data = Data(#"[{"id":"\#(Self.id.uuidString)","terminals":[]}]"#.utf8)
         #expect(throws: (any Error).self) { try ControlJSON.decode([Workspace].self, from: data) }
     }
+
+    @Test func aRowWithLocalOnlyRoundTripsAndWritesIt() throws {
+        let row = TerminalRow(id: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!, session: "", label: "a", kind: "terminal", running: false,
+                              exited: false, needsAttention: false, localOnly: true)
+        let data = try ControlJSON.encode(row)
+        #expect(String(decoding: data, as: UTF8.self).contains(#""local_only":true"#))
+        #expect(try ControlJSON.decode(TerminalRow.self, from: data) == row)
+    }
+
+    @Test func aRowWithoutLocalOnlyWritesExactlyWhat230Wrote() throws {
+        let row = TerminalRow(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, session: "",
+                              label: "a", kind: "terminal", running: false, exited: false, needsAttention: false)
+        let literal = #"{"exited":false,"id":"00000000-0000-0000-0000-000000000001","kind":"terminal","label":"a","needs_attention":false,"running":false,"session":""}"#
+        #expect(String(decoding: try ControlJSON.encode(row), as: UTF8.self) == literal)
+        #expect(try ControlJSON.decode(TerminalRow.self, from: Data(literal.utf8)).localOnly == false)
+    }
 }
