@@ -52,25 +52,41 @@ public final class DirectoryBrowserModel {
     }
 
     private let list: @MainActor (String?, Bool) async throws -> DirectoryListing
-    private let create: @MainActor (String) async throws -> UUID
+    private let add: @MainActor (String) async throws -> WorkspaceCreateResult
     @ObservationIgnored private var generation = 0
     /// The path of the latest listing asked for (nil inside is the server's home), so a
     /// change of `showsHidden` lists the folder being gone to, not the one shown.
     @ObservationIgnored private var requested: String??
     private var adding = false
+    /// What the serving Mac answered to the last `add()` that succeeded, so a caller can see
+    /// that the new workspace's file waits for approval. Nil until one did; a failed `add()`
+    /// leaves it as it was.
+    public private(set) var lastAdded: WorkspaceCreateResult?
     /// Whether a folder is a workspace, as the listings seen so far said of it. The server
     /// answers for a folder never listed as an entry, and refuses a workspace twice.
     private var foldersWithAWorkspace: [String: Bool] = [:]
 
-    public init(list: @escaping @MainActor (String?, Bool) async throws -> DirectoryListing,
-                create: @escaping @MainActor (String) async throws -> UUID) {
+    private init(list: @escaping @MainActor (String?, Bool) async throws -> DirectoryListing,
+                 resolving add: @escaping @MainActor (String) async throws -> WorkspaceCreateResult) {
         self.list = list
-        self.create = create
+        self.add = add
+    }
+
+    /// `create` answers the new workspace's id; `lastAdded` then says it needs no approval.
+    public convenience init(list: @escaping @MainActor (String?, Bool) async throws -> DirectoryListing,
+                            create: @escaping @MainActor (String) async throws -> UUID) {
+        self.init(list: list, resolving: { WorkspaceCreateResult(workspace: try await create($0)) })
+    }
+
+    /// As `init(list:create:)`, with a create that answers the whole result.
+    public convenience init(list: @escaping @MainActor (String?, Bool) async throws -> DirectoryListing,
+                            add: @escaping @MainActor (String) async throws -> WorkspaceCreateResult) {
+        self.init(list: list, resolving: add)
     }
 
     public convenience init(store: WorkspaceStore) {
         self.init(list: { try await store.listDirectory($0, hidden: $1) },
-                  create: { try await store.createWorkspace(at: $0) })
+                  add: { try await store.addWorkspace(at: $0) })
     }
 
     /// Lists the server's home folder.
@@ -106,10 +122,11 @@ public final class DirectoryBrowserModel {
         adding = true
         defer { adding = false }
         do {
-            let id = try await create(target)
+            let result = try await add(target)
             foldersWithAWorkspace[target] = true
+            lastAdded = result
             error = nil
-            return id
+            return result.workspace
         } catch {
             self.error = Self.message(of: error)
             return nil

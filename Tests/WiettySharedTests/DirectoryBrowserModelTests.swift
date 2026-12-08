@@ -203,6 +203,32 @@ struct DirectoryBrowserModelTests {
         #expect(m.error == nil)
     }
 
+    @Test func aTwoClosureModelKeepsTheIdAsAResultWithoutApproval() async {
+        let s = Script()
+        let m = make(s)
+        await m.open("/a")
+        #expect(m.lastAdded == nil)
+        #expect(await m.add() == Self.id)
+        #expect(m.lastAdded == WorkspaceCreateResult(workspace: Self.id, needsApproval: false))
+    }
+
+    @Test func aModelMadeWithAddKeepsTheWholeResultAndKeepsTheLastOneAfterAFailure() async {
+        let s = Script()
+        let m = DirectoryBrowserModel(list: { try await s.list($0, $1) },
+                                      add: { path in
+            s.created.append(path)
+            if let failure = s.createFailure { throw failure }
+            return WorkspaceCreateResult(workspace: Self.id, needsApproval: true)
+        })
+        await m.open("/a")
+        #expect(await m.add() == Self.id)
+        #expect(m.lastAdded == WorkspaceCreateResult(workspace: Self.id, needsApproval: true))
+        await m.open("/b")
+        s.createFailure = Failure(message: "no")
+        #expect(await m.add() == nil)
+        #expect(m.lastAdded == WorkspaceCreateResult(workspace: Self.id, needsApproval: true))
+    }
+
     @Test func addWithNoListingSendsNothing() async {
         let s = Script()
         let m = make(s)
