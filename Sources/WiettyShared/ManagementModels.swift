@@ -168,9 +168,20 @@ public struct DirectoryListParams: Codable, Equatable, Sendable {
 /// The result of `workspace.create`.
 public struct WorkspaceCreateResult: Codable, Equatable, Sendable {
     public var workspace: UUID
+    /// The new workspace's file left lines waiting for approval. An absent value reads false.
+    public var needsApproval: Bool
 
-    public init(workspace: UUID) {
+    public init(workspace: UUID, needsApproval: Bool = false) {
         self.workspace = workspace
+        self.needsApproval = needsApproval
+    }
+
+    private enum CodingKeys: String, CodingKey { case workspace, needsApproval }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        workspace = try container.decode(UUID.self, forKey: .workspace)
+        needsApproval = try container.decodeIfPresent(Bool.self, forKey: .needsApproval) ?? false
     }
 }
 
