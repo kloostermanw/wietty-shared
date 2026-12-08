@@ -344,11 +344,13 @@ channel stays at protocol version 1. A 2.3.0 client decodes a 2.4.0 server's sta
   `message` and `watch`. The keys of `env` are the user's and are never converted. The part never
   connects the store.
 - Ten methods, each answering `{}`: `config.approve` (`ConfigApproveParams`: `workspace`,
-  `commands`), `config.enable_sync` and `config.apply` (`WorkspaceParams`), `config.item.set`
+  `commands`), `config.enable_sync` (which takes a `wietty.json` already in the folder as it is and answers `{}`) and `config.apply` (`WorkspaceParams`), `config.item.set`
   (`ConfigItemSetParams`: `workspace`, `kind`, `name`, `original_name` when it replaces an item,
   and `value`, whose keys depend on `kind`), `config.item.remove` (a `JobRef`), `config.row.add`
   (`ConfigRowAddParams`: `workspace`, `kind` (`agent` or `terminal`), `slot`, and for an agent
-  `type`, `prefix` and `fixed_naming`), `config.row.update` (`ConfigRowUpdateParams`),
+  `type`, `prefix` and `fixed_naming`), `config.row.update` (`ConfigRowUpdateParams`: `workspace`, `row`, `slot`, and for an agent
+  `type`, `prefix` and `fixed_naming`, where a field that is not sent keeps its value and an
+  empty string clears it),
   `config.row.remove` (`ConfigRowParams`: `workspace`, `row`), `config.row.move`
   (`ConfigRowMoveParams`: `workspace`, `row`, `to`, the row's index among the rows of its kind
   after the move) and `config.set_shell_init` (`ConfigShellInitParams`: `workspace`, `lines`).
