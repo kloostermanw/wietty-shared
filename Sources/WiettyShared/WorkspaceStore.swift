@@ -83,6 +83,15 @@ public final class WorkspaceStore {
     public private(set) var jobs: [JobWorkspace]?
     /// The serving Mac carries processes, tests, checks and their logs over the channel.
     public var supportsJobs: Bool { jobs != nil }
+    /// What each workspace's `wietty.json` says, one entry per workspace. Nil until a `config`
+    /// part arrived; a Mac of 2.3.0 never sends one. Kept across a drop, as `jobs` is.
+    public private(set) var config: [WorkspaceConfigState]?
+    /// The serving Mac carries each workspace's config, and its changes, over the channel.
+    public var supportsConfig: Bool { config != nil }
+    /// The entry of one workspace, or nil without a `config` part or for a workspace it does not list.
+    public func config(of workspace: UUID) -> WorkspaceConfigState? {
+        config?.first { $0.workspace == workspace }
+    }
     /// The entry of one workspace, or nil without a `jobs` part or for a workspace it does not list.
     public func jobs(of workspace: UUID) -> JobWorkspace? {
         jobs?.first { $0.workspace == workspace }
@@ -343,6 +352,10 @@ public final class WorkspaceStore {
                 if arrives, state == .connected {
                     for feed in liveLogFeeds() { feed.subscribeIfDue() }
                 }
+            case ControlPart.config:
+                // Not a part that connects the store either.
+                guard let decoded = try? ControlJSON.decode([WorkspaceConfigState].self, from: value) else { return }
+                if config != decoded { config = decoded }
             default:
                 return
             }
@@ -471,9 +484,14 @@ public final class WorkspaceStore {
     /// Adds the folder at `path` as a workspace and answers with its id. A leading `~` is
     /// expanded by the serving Mac.
     public func createWorkspace(at path: String) async throws -> UUID {
-        let result: WorkspaceCreateResult = try await call(ControlMethod.workspaceCreate,
-                                                           WorkspaceCreateParams(path: path))
-        return result.workspace
+        try await addWorkspace(at: path).workspace
+    }
+
+    /// As `createWorkspace(at:)`, with the whole answer: `needsApproval` is true when the
+    /// folder's `wietty.json` left lines waiting for approval (always false against a Mac of
+    /// 2.3.0 or earlier, which does not say).
+    public func addWorkspace(at path: String) async throws -> WorkspaceCreateResult {
+        try await call(ControlMethod.workspaceCreate, WorkspaceCreateParams(path: path))
     }
 
     public func deleteWorkspace(_ workspace: UUID) async throws {
@@ -571,6 +589,78 @@ public final class WorkspaceStore {
         let result: RunAllTestsResult = try await call(ControlMethod.jobRunAllTests,
                                                        WorkspaceJobsParams(workspace: workspace))
         return result.started
+    }
+
+    // MARK: Config
+
+    /// Approves the lines of the workspace's `wietty.json` that wait for approval. Send the
+    /// lines you showed (`config(of:).pending`): the server approves exactly those. Throws
+    /// `invalid` when sync is off or the file cannot be read, and `not-found` for a workspace
+    /// that does not exist.
+    public func approveConfig(of workspace: UUID, commands: [String]) async throws {
+        _ = try await request(ControlMethod.configApprove,
+                              params: Self.encoded(ConfigApproveParams(workspace: workspace, commands: commands)))
+    }
+
+    /// Turns config sync on: writes the workspace's `wietty.json` from what it runs now.
+    /// Throws `invalid` when sync is already on.
+    public func enableConfigSync(for workspace: UUID) async throws {
+        _ = try await request(ControlMethod.configEnableSync,
+                              params: Self.encoded(WorkspaceParams(workspace: workspace)))
+    }
+
+    /// Applies the changes of the workspace's `wietty.json` to what it runs.
+    public func applyConfig(of workspace: UUID) async throws {
+        _ = try await request(ControlMethod.configApply,
+                              params: Self.encoded(WorkspaceParams(workspace: workspace)))
+    }
+
+    /// Adds a process, test or check named `name`, or replaces the one named `originalName`
+    /// (a rename when the names differ). Throws `invalid` while sync is off, approval is
+    /// pending or the file cannot be read, for an empty or taken name, and when the item it
+    /// replaces was renamed or removed meanwhile.
+    public func setConfigItem(in workspace: UUID, name: String, replacing originalName: String? = nil,
+                              value: ConfigItemValue) async throws {
+        _ = try await request(ControlMethod.configItemSet,
+                              params: Self.encoded(ConfigItemSetParams(workspace: workspace, name: name,
+                                                                       originalName: originalName, value: value)))
+    }
+
+    /// Removes a process, test or check. Throws `not-found` for one that does not exist.
+    public func removeConfigItem(_ item: JobRef) async throws {
+        _ = try await request(ControlMethod.configItemRemove, params: Self.encoded(item))
+    }
+
+    public func addConfigRow(in workspace: UUID, kind: ConfigRowKind, slot: String, type: String? = nil,
+                             prefix: String? = nil, fixedNaming: Bool? = nil) async throws {
+        _ = try await request(ControlMethod.configRowAdd,
+                              params: Self.encoded(ConfigRowAddParams(workspace: workspace, kind: kind, slot: slot,
+                                                                      type: type, prefix: prefix,
+                                                                      fixedNaming: fixedNaming)))
+    }
+
+    public func updateConfigRow(_ row: UUID, in workspace: UUID, slot: String, type: String? = nil,
+                                prefix: String? = nil, fixedNaming: Bool? = nil) async throws {
+        _ = try await request(ControlMethod.configRowUpdate,
+                              params: Self.encoded(ConfigRowUpdateParams(workspace: workspace, row: row, slot: slot,
+                                                                         type: type, prefix: prefix,
+                                                                         fixedNaming: fixedNaming)))
+    }
+
+    public func removeConfigRow(_ row: UUID, in workspace: UUID) async throws {
+        _ = try await request(ControlMethod.configRowRemove,
+                              params: Self.encoded(ConfigRowParams(workspace: workspace, row: row)))
+    }
+
+    /// `index` is the row's index among the rows of its kind after the move.
+    public func moveConfigRow(_ row: UUID, in workspace: UUID, to index: Int) async throws {
+        _ = try await request(ControlMethod.configRowMove,
+                              params: Self.encoded(ConfigRowMoveParams(workspace: workspace, row: row, to: index)))
+    }
+
+    public func setShellInit(_ lines: [String], in workspace: UUID) async throws {
+        _ = try await request(ControlMethod.configSetShellInit,
+                              params: Self.encoded(ConfigShellInitParams(workspace: workspace, lines: lines)))
     }
 
     private func call<Params: Encodable, Answer: Decodable>(_ method: String, _ params: Params) async throws -> Answer {
