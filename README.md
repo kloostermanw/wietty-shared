@@ -14,10 +14,11 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `Workspace`, `TerminalRow`, `GitState`, `GitChecks` | The `workspaces` state part of the control channel |
 | `GroupList`, `GroupItem` | The `groups` state part of the control channel (2.2.0) |
 | `JobWorkspace`, `JobRow`, `JobState`, `JobKind`, `JobRef`, `LogChunk` | The `jobs` state part of the control channel, the name of one process, test or check, and the `log` message (2.3.0) |
+| `WorkspaceConfigState`, `ProcessDefinition`, `TestDefinition`, `CheckDefinition`, `AgentRowDefinition`, `TerminalRowDefinition`, `ProcessValue`, `TestValue`, `CheckValue`, `ConfigItemValue`, `ConfigRowKind` and the `Config...Params` | The `config` state part of the control channel (what each workspace's `wietty.json` says, whether it is in sync and which lines wait for approval) and the params of the `config.*` methods (2.4.0) |
 | `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
 | `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
 | `ControlEvent`, `ProgramStatus`, `Agent` | What a server tells every connection as it happens (bell, notification, program status, attention cleared, show terminal), the status of a row's program, and one of the serving Mac's agents |
-| `WorkspaceStore` | One Mac's workspaces, groups, agents, jobs and events, the actions on their terminals and jobs, and the management of workspaces and groups, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
+| `WorkspaceStore` | One Mac's workspaces, groups, agents, jobs, config and events, the actions on their terminals and jobs, the management of workspaces and groups, and the reading and editing of each workspace's config, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
 | `DirectoryBrowserModel` | What a folder picker needs to browse the serving Mac's folders and add one as a workspace (2.2.0), with no view in it |
 | `LogFeed`, `LogLines`, `LogFeedLine` | A feed of one job's log for a view that shows it, and the rule of a `log` message as a plain value (2.3.0), with no view in it |
 | `WorkspaceStoresController` | Maps saved connections to live `WorkspaceStore`s |
@@ -137,6 +138,18 @@ The control channel (`WorkspaceStore`):
   message. The store does not count them for you. A feed stopped and started again before the
   answer to its first subscribe holds two subscriptions for a moment, until that answer arrives
   and the store lets go of it.
+- `supportsConfig` (2.4.0) is true once a `config` part has arrived, which only a server of 2.4.0 or
+  later sends, and `config` is kept across a drop, as `jobs` is. Gate everything of config on it:
+  the markers, the approval sheet and every `config.*` request. A 2.3.0 server answers those
+  requests with `unknown-method`.
+- A workspace whose `config(of:)` has `pending` that is not empty has definitions that are not the
+  file's: the lines that wait for approval are not what runs. Edit nothing while `pending` is not
+  empty. An edit throws `invalid`, with the server's own words, while sync is off, while approval
+  is pending and when the file cannot be read (`error`). Do not look for a name or a line you sent
+  in the message.
+- Approve with the lines you showed: `approveConfig(of:commands:)` takes `pending` as the user saw
+  it, and the server approves exactly those. A line that came into `pending` after you showed it
+  stays pending.
 - `ControlMessage` (2.3.0) has a new case, `log`, so a switch over it with no default must handle
   it. Code that only builds against the store is unaffected.
 
@@ -308,6 +321,62 @@ no `jobs` part, so `supportsJobs` is false and it offers nothing of this release
 One change can break a build: `ControlMessage` has a new case, `log`, so a client that switches
 over `ControlMessage` exhaustively without a default must handle it. Code that only builds against
 the store, as the iPad app does, is unaffected.
+
+## Added in 2.4.0
+
+Everything is an addition, and nothing public is removed or changes its signature. The control
+channel stays at protocol version 1. A 2.3.0 client decodes a 2.4.0 server's state, skipping the
+`config` part, `local_only` and `needs_approval`. A 2.4.0 client against a 2.3.0 server gets no
+`config` part, so `supportsConfig` is false and it offers nothing of this release.
+
+- The `config` part (`ControlPart.config`): one `WorkspaceConfigState` per workspace of the
+  `workspaces` part, in its order. Its fields: `workspace`; `sync` (the workspace's `wietty.json`
+  exists); `changed` (the file on disk differs from what was last applied or written, so apply
+  would change something); `pending` (the lines of the file that wait for approval, empty when none do);
+  `error` (why the file could not be read, left out when it can); `shell_init` (the workspace's
+  lines run before a command); `processes`, `tests` and `checks` (each sorted by name, with the
+  `name` beside the keys of its value); `agents` (`AgentRowDefinition`: `row`, `slot`, `type`,
+  `prefix` and `fixed_naming`, in row order) and `terminals` (`TerminalRowDefinition`: `row` and
+  `slot`, in row order). Every field but `workspace` reads its default when absent. A process
+  (`ProcessValue`) has `command`, `kind`, `stop`, `status`, `auto_start`, `auto_restart`,
+  `restart_when_changed`, `env`, `allow_empty_vars` and `shell_init`; a test (`TestValue`) has
+  `command`, `env`, `allow_empty_vars` and `shell_init`; a check (`CheckValue`) has `command`,
+  `message` and `watch`. The keys of `env` are the user's and are never converted. The part never
+  connects the store.
+- Ten methods, each answering `{}`: `config.approve` (`ConfigApproveParams`: `workspace`,
+  `commands`), `config.enable_sync` (which takes a `wietty.json` already in the folder as it is and answers `{}`) and `config.apply` (`WorkspaceParams`), `config.item.set`
+  (`ConfigItemSetParams`: `workspace`, `kind`, `name`, `original_name` when it replaces an item,
+  and `value`, whose keys depend on `kind`), `config.item.remove` (a `JobRef`), `config.row.add`
+  (`ConfigRowAddParams`: `workspace`, `kind` (`agent` or `terminal`), `slot`, and for an agent
+  `type`, `prefix` and `fixed_naming`), `config.row.update` (`ConfigRowUpdateParams`: `workspace`, `row`, `slot`, and for an agent
+  `type`, `prefix` and `fixed_naming`, where a field that is not sent keeps its value and an
+  empty string clears it),
+  `config.row.remove` (`ConfigRowParams`: `workspace`, `row`), `config.row.move`
+  (`ConfigRowMoveParams`: `workspace`, `row`, `to`, the row's index among the rows of its kind
+  after the move) and `config.set_shell_init` (`ConfigShellInitParams`: `workspace`, `lines`).
+  The errors are the existing codes: `not-found` for a workspace, row or item that does not exist,
+  `invalid` for the cases listed above, for an empty or taken name or slot, for a position that
+  does not exist and for an item that was renamed or removed meanwhile, and `failed` for a file
+  that could not be written.
+- `TerminalRow.localOnly` (`local_only`, written only when true, absent reads false): the row
+  exists only on the serving Mac and is not in its `wietty.json`.
+- `WorkspaceCreateResult.needsApproval` (`needs_approval`, absent reads false): the new
+  workspace's file left lines waiting for approval.
+- On `WorkspaceStore`: `config` (nil until a `config` part arrives, replaced only when the decoded
+  value differs, and kept across a drop), `config(of:)`, `supportsConfig`, and the requests
+  `approveConfig(of:commands:)`, `enableConfigSync(for:)`, `applyConfig(of:)`,
+  `setConfigItem(in:name:replacing:value:)`, `removeConfigItem(_:)`, `addConfigRow(in:kind:slot:type:prefix:fixedNaming:)`,
+  `updateConfigRow(_:in:slot:type:prefix:fixedNaming:)`, `removeConfigRow(_:in:)`,
+  `moveConfigRow(_:in:to:)` and `setShellInit(_:in:)`. A request throws the server's `ControlError`
+  unchanged.
+- `addWorkspace(at:)` sends `workspace.create` and answers the whole `WorkspaceCreateResult`.
+  `createWorkspace(at:)` stays and returns its `workspace`.
+- `DirectoryBrowserModel.lastAdded` is the result of the last `add()` that succeeded (nil before
+  one did, and kept by a failed one). `init(store:)` is wired to `addWorkspace(at:)`, so a folder
+  picker can tell that the workspace it added needs approval. `init(list:create:)` stays, and its
+  result says `needsApproval` false; `init(list:add:)` takes a closure that answers the result.
+
+Nothing breaks a build: no case was added to an existing enum.
 
 ## Removed in 2.0.0
 

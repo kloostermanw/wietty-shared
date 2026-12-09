@@ -232,10 +232,12 @@ public struct TerminalRow: Codable, Equatable, Identifiable, Sendable {
     public var jobName: String?
     /// Nil when the row has none, and when the serving Mac sent one this client cannot read.
     public var status: ProgramStatus?
+    /// The row runs but is no longer in the workspace's file. Written only when true.
+    public var localOnly: Bool
 
     public init(id: UUID, session: String, label: String, kind: String, running: Bool,
                 exited: Bool, needsAttention: Bool, jobName: String? = nil,
-                status: ProgramStatus? = nil) {
+                status: ProgramStatus? = nil, localOnly: Bool = false) {
         self.id = id
         self.session = session
         self.label = label
@@ -245,10 +247,11 @@ public struct TerminalRow: Codable, Equatable, Identifiable, Sendable {
         self.needsAttention = needsAttention
         self.jobName = jobName
         self.status = status
+        self.localOnly = localOnly
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, session, label, kind, running, exited, needsAttention, jobName, status
+        case id, session, label, kind, running, exited, needsAttention, jobName, status, localOnly
     }
 
     /// Written by hand for `status` only, which is read with `try?`: a `state` or `kind`
@@ -265,6 +268,23 @@ public struct TerminalRow: Codable, Equatable, Identifiable, Sendable {
         needsAttention = try container.decode(Bool.self, forKey: .needsAttention)
         jobName = try container.decodeIfPresent(String.self, forKey: .jobName)
         status = try? container.decodeIfPresent(ProgramStatus.self, forKey: .status)
+        localOnly = try container.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
+    }
+
+    /// Written by hand so that `local_only` appears only when true: a row of a workspace
+    /// whose file holds it encodes to the bytes 2.3.0 wrote.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(session, forKey: .session)
+        try container.encode(label, forKey: .label)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(running, forKey: .running)
+        try container.encode(exited, forKey: .exited)
+        try container.encode(needsAttention, forKey: .needsAttention)
+        try container.encodeIfPresent(jobName, forKey: .jobName)
+        try container.encodeIfPresent(status, forKey: .status)
+        if localOnly { try container.encode(true, forKey: .localOnly) }
     }
 }
 

@@ -1806,4 +1806,227 @@ struct WorkspaceStoreTests {
         #expect(h.store.jobs(of: Self.jobRef.workspace) == listed)
         #expect(h.store.jobs(of: UUID()) == nil)
     }
+
+    // MARK: Config
+
+    nonisolated static let configRowID = UUID(uuidString: "AAAAAAAA-1111-2222-3333-444444444444")!
+    nonisolated static let configRowJSON = #""AAAAAAAA-1111-2222-3333-444444444444""#
+
+    static func configPart(_ list: [WorkspaceConfigState]) throws -> ControlMessage {
+        .state(part: ControlPart.config, value: try ControlJSON.encode(list))
+    }
+
+    static func configState(_ id: UUID, sync: Bool = true, pending: [String] = []) -> WorkspaceConfigState {
+        WorkspaceConfigState(workspace: id, sync: sync, pending: pending)
+    }
+
+    nonisolated static let configCases: [Case] = [
+        Case(name: "approveConfig", act: { try await $0.approveConfig(of: WorkspaceStoreTests.rowA, commands: ["npm i", "make"]) },
+             method: "config.approve", params: #"{"commands":["npm i","make"],"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "enableConfigSync", act: { try await $0.enableConfigSync(for: WorkspaceStoreTests.rowA) },
+             method: "config.enable_sync", params: #"{"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "applyConfig", act: { try await $0.applyConfig(of: WorkspaceStoreTests.rowA) },
+             method: "config.apply", params: #"{"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "setConfigItem",
+             act: { try await $0.setConfigItem(in: WorkspaceStoreTests.rowA, name: "web", replacing: "api",
+                                               value: .process(ProcessValue(command: "npm run dev"))) },
+             method: "config.item.set",
+             params: #"{"kind":"process","name":"web","original_name":"api","value":{"command":"npm run dev","kind":"long_running"},"workspace":\#(rowAJSON)}"#,
+             answer: "{}"),
+        Case(name: "setConfigItem new test",
+             act: { try await $0.setConfigItem(in: WorkspaceStoreTests.rowA, name: "unit", value: .test(TestValue(command: "make test"))) },
+             method: "config.item.set",
+             params: #"{"kind":"test","name":"unit","value":{"command":"make test"},"workspace":\#(rowAJSON)}"#,
+             answer: "{}"),
+        Case(name: "removeConfigItem", act: { try await $0.removeConfigItem(WorkspaceStoreTests.jobRef) },
+             method: "config.item.remove", params: jobRefJSON, answer: "{}"),
+        Case(name: "addConfigRow",
+             act: { try await $0.addConfigRow(in: WorkspaceStoreTests.rowA, kind: .agent, slot: "main", type: "claude", prefix: "x", fixedNaming: true) },
+             method: "config.row.add",
+             params: #"{"fixed_naming":true,"kind":"agent","prefix":"x","slot":"main","type":"claude","workspace":\#(rowAJSON)}"#,
+             answer: "{}"),
+        Case(name: "addConfigRow terminal",
+             act: { try await $0.addConfigRow(in: WorkspaceStoreTests.rowA, kind: .terminal, slot: "t") },
+             method: "config.row.add", params: #"{"kind":"terminal","slot":"t","workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "updateConfigRow",
+             act: { try await $0.updateConfigRow(WorkspaceStoreTests.configRowID, in: WorkspaceStoreTests.rowA, slot: "s", type: "codex") },
+             method: "config.row.update",
+             params: #"{"row":\#(configRowJSON),"slot":"s","type":"codex","workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "removeConfigRow",
+             act: { try await $0.removeConfigRow(WorkspaceStoreTests.configRowID, in: WorkspaceStoreTests.rowA) },
+             method: "config.row.remove", params: #"{"row":\#(configRowJSON),"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "moveConfigRow",
+             act: { try await $0.moveConfigRow(WorkspaceStoreTests.configRowID, in: WorkspaceStoreTests.rowA, to: 2) },
+             method: "config.row.move", params: #"{"row":\#(configRowJSON),"to":2,"workspace":\#(rowAJSON)}"#, answer: "{}"),
+        Case(name: "setShellInit", act: { try await $0.setShellInit(["a", "b"], in: WorkspaceStoreTests.rowA) },
+             method: "config.set_shell_init", params: #"{"lines":["a","b"],"workspace":\#(rowAJSON)}"#, answer: "{}"),
+    ]
+
+    @Test(arguments: configCases)
+    func eachConfigRequestSendsItsMethodAndParams(_ c: Case) async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let act = c.act
+        let pending = Task { try await act(store) }
+        let sent = try #require(await request(1, on: link, after: 2))
+        #expect(sent.method == c.method)
+        #expect(sent.params == c.params)
+        link.deliver(Self.success(1, c.answer))
+        try await value(of: pending)
+    }
+
+    @Test(arguments: configCases, ["invalid", "not-found"])
+    func eachConfigRequestSurfacesTheServersError(_ c: Case, _ code: String) async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let act = c.act
+        let pending = Task { try await act(store) }
+        _ = await link.sent.first(2)
+        let refusal = ControlError(code: code, message: "The server's words.")
+        link.deliver(.response(id: 1, outcome: .failure(refusal)))
+        #expect(await failure(of: pending) == refusal)
+        #expect(h.store.state == .connected)
+    }
+
+    @Test func aServerOfTwoPointThreeDoesNotSupportConfig() async throws {
+        let h = Harness()
+        let link = try await h.connected([Self.workspace("a")])
+        link.deliver(try Self.groupsPart(GroupList(groups: [], selected: nil)))
+        link.deliver(try Self.jobsPart([]))
+        await link.settled()
+        #expect(h.store.config == nil)
+        #expect(!h.store.supportsConfig)
+        #expect(h.store.config(of: Self.rowA) == nil)
+    }
+
+    @Test func aConfigPartSupportsConfigAndIsKeptAcrossADrop() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let list = [Self.configState(Self.rowA, pending: ["make"])]
+        link.deliver(try Self.configPart(list))
+        await link.settled()
+        #expect(h.store.config == list)
+        #expect(h.store.supportsConfig)
+
+        link.close()
+        await link.settled()
+        await until { h.store.state != .connected }
+        #expect(h.store.state != .connected)
+        #expect(h.store.config == list)
+        #expect(h.store.supportsConfig)
+    }
+
+    @Test func aConfigPartThatDoesNotDecodeLeavesTheConfigAsItWas() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        link.deliver(.state(part: ControlPart.config, value: Data("7".utf8)))
+        await link.settled()
+        #expect(h.store.config == nil)
+        #expect(!h.store.supportsConfig)
+
+        let kept = [Self.configState(Self.rowA)]
+        link.deliver(try Self.configPart(kept))
+        link.deliver(.state(part: ControlPart.config, value: Data(#"[{"workspace":1}]"#.utf8)))
+        await link.settled()
+        #expect(h.store.config == kept)
+    }
+
+    @Test func aConfigPartAloneNeverConnectsTheStore() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        link.deliver(.hello(protocolVersion: Self.version))
+        link.deliver(try Self.configPart([]))
+        await link.settled()
+        #expect(h.store.state == .connecting)
+        #expect(h.store.supportsConfig)
+    }
+
+    @Test func aConfigPartBeforeHelloIsIgnored() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        link.deliver(try Self.configPart([]))
+        await link.settled()
+        #expect(h.store.config == nil)
+    }
+
+    @Test func configOfAWorkspaceIsFoundForAListedOneOnly() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let listed = Self.configState(Self.rowA)
+        link.deliver(try Self.configPart([listed]))
+        await link.settled()
+        #expect(h.store.config(of: Self.rowA) == listed)
+        #expect(h.store.config(of: UUID()) == nil)
+    }
+
+    @Test func anEqualConfigPartTellsNoObserver() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let list = [Self.configState(Self.rowA)]
+        link.deliver(try Self.configPart(list))
+        await link.settled()
+        let changes = TestLog<String>()
+        withObservationTracking { _ = h.store.config } onChange: { changes.append("config") }
+        link.deliver(try Self.configPart(list))
+        await link.settled()
+        #expect(changes.all.isEmpty)
+
+        link.deliver(try Self.configPart([]))
+        await link.settled()
+        #expect(changes.all == ["config"])
+    }
+
+    @Test func addWorkspaceAnswersWhetherTheFileNeedsApproval() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+
+        let asked = Task { try await store.addWorkspace(at: "/p") }
+        let sent = try #require(await request(1, on: link, after: 2))
+        #expect(sent.method == "workspace.create")
+        #expect(sent.params == #"{"path":"/p"}"#)
+        link.deliver(Self.success(1, #"{"needs_approval":true,"workspace":\#(Self.rowAJSON)}"#))
+        #expect(try await value(of: asked) == WorkspaceCreateResult(workspace: Self.rowA, needsApproval: true))
+
+        let old = Task { try await store.addWorkspace(at: "/q") }
+        _ = await link.sent.first(3)
+        link.deliver(Self.success(2, #"{"workspace":\#(Self.rowAJSON)}"#))
+        #expect(try await value(of: old) == WorkspaceCreateResult(workspace: Self.rowA, needsApproval: false))
+
+        let created = Task { try await store.createWorkspace(at: "/r") }
+        _ = await link.sent.first(4)
+        link.deliver(Self.success(3, #"{"needs_approval":true,"workspace":\#(Self.rowAJSON)}"#))
+        #expect(try await value(of: created) == Self.rowA)
+    }
+
+    @Test func theModelOfAStoreKeepsTheResultOfItsLastAdd() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let model = DirectoryBrowserModel(store: h.store)
+        #expect(model.lastAdded == nil)
+
+        let listing = DirectoryListing(path: "/p", parent: "/", entries: [
+            DirectoryEntry(name: "src", git: true, config: true)])
+        let listed = Task { await model.open("/p") }
+        _ = await request(1, on: link, after: 2)
+        link.deliver(Self.success(1, String(decoding: try ControlJSON.encode(listing), as: UTF8.self)))
+        await listed.value
+
+        model.selection = "src"
+        let failed = Task { await model.add() }
+        _ = await link.sent.first(3)
+        link.deliver(.response(id: 2, outcome: .failure(ControlError(code: "invalid", message: "No."))))
+        #expect(await failed.value == nil)
+        #expect(model.lastAdded == nil)
+
+        let added = Task { await model.add() }
+        _ = await link.sent.first(4)
+        link.deliver(Self.success(3, #"{"needs_approval":true,"workspace":\#(Self.rowAJSON)}"#))
+        #expect(await added.value == Self.rowA)
+        #expect(model.lastAdded == WorkspaceCreateResult(workspace: Self.rowA, needsApproval: true))
+    }
 }

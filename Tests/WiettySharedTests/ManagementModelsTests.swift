@@ -83,7 +83,8 @@ struct ManagementModelsTests {
         #expect(try json(GroupSelectParams(group: Self.a)) as NSDictionary == ["group": id])
         #expect(try json(DirectoryListParams(path: "/", hidden: true)) as NSDictionary
                 == ["path": "/", "hidden": true])
-        #expect(try json(WorkspaceCreateResult(workspace: Self.a)) as NSDictionary == ["workspace": id])
+        #expect(try json(WorkspaceCreateResult(workspace: Self.a)) as NSDictionary
+                == ["workspace": id, "needs_approval": false])
         #expect(try json(GroupCreateResult(group: Self.a)) as NSDictionary == ["group": id])
         #expect(try json(GroupList(groups: [GroupItem(id: Self.a, name: "g")], selected: Self.b)) as NSDictionary
                 == ["groups": [["id": id, "name": "g"]], "selected": Self.b.uuidString])
@@ -110,5 +111,16 @@ struct ManagementModelsTests {
         #expect(params == DirectoryListParams(path: "/tmp", hidden: false))
         let none = try ControlJSON.decode(DirectoryListParams.self, from: Data("{}".utf8))
         #expect(none == DirectoryListParams(path: nil, hidden: false))
+    }
+
+    @Test func workspaceCreateResultReadsNeedsApprovalAndDefaultsFalse() throws {
+        let bare = try ControlJSON.decode(WorkspaceCreateResult.self,
+                                          from: Data(#"{"workspace":"\#(Self.a.uuidString)"}"#.utf8))
+        #expect(bare == WorkspaceCreateResult(workspace: Self.a))
+        #expect(bare.needsApproval == false)
+        let result = WorkspaceCreateResult(workspace: Self.a, needsApproval: true)
+        #expect(try json(result)["needs_approval"] as? Bool == true)
+        try roundTrip(result)
+        #expect(try json(bare)["needs_approval"] as? Bool == false)
     }
 }
