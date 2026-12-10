@@ -15,6 +15,7 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `GroupList`, `GroupItem` | The `groups` state part of the control channel (2.2.0) |
 | `JobWorkspace`, `JobRow`, `JobState`, `JobKind`, `JobRef`, `LogChunk` | The `jobs` state part of the control channel, the name of one process, test or check, and the `log` message (2.3.0) |
 | `WorkspaceConfigState`, `ProcessDefinition`, `TestDefinition`, `CheckDefinition`, `AgentRowDefinition`, `TerminalRowDefinition`, `ProcessValue`, `TestValue`, `CheckValue`, `ConfigItemValue`, `ConfigRowKind` and the `Config...Params` | The `config` state part of the control channel (what each workspace's `wietty.json` says, whether it is in sync and which lines wait for approval) and the params of the `config.*` methods (2.4.0) |
+| `ServerSettings`, `CheckIntervalsValue`, `RemoteAccessState`, `MCPState`, `SettingsUpdateParams`, `CheckIntervalsChange`, `RemoteAccessResult`, `AgentCreateParams`, `AgentCreateResult`, `AgentUpdateParams`, `AgentMoveParams`, `AgentParams` | The `settings` state part of the control channel (the serving Mac's scrollback, check intervals, notification source, remote access and MCP server) and the params and results of the `settings.*` and `agent.*` methods (2.5.0) |
 | `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
 | `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
 | `ControlEvent`, `ProgramStatus`, `Agent` | What a server tells every connection as it happens (bell, notification, program status, attention cleared, show terminal), the status of a row's program, and one of the serving Mac's agents |
@@ -152,6 +153,12 @@ The control channel (`WorkspaceStore`):
   stays pending.
 - `ControlMessage` (2.3.0) has a new case, `log`, so a switch over it with no default must handle
   it. Code that only builds against the store is unaffected.
+- `settings` (2.5.0) is the serving Mac's settings, and `supportsSettings` is true once a `settings`
+  part has arrived. Gate everything of settings on `supportsSettings`, which only the store of the
+  serving Mac's own window has (its Unix socket). A store of another Mac, over a WebSocket, never
+  gets the part and has its requests answered `unknown-method`. A port that is in use is a success
+  of the request and an error in the state: `updateSettings(_:)` returns, and the failure shows in
+  `settings.remote.error` or in `settings.mcp` with `status` `failed` and its `message`.
 
 The terminal stream:
 
@@ -375,6 +382,46 @@ channel stays at protocol version 1. A 2.3.0 client decodes a 2.4.0 server's sta
   one did, and kept by a failed one). `init(store:)` is wired to `addWorkspace(at:)`, so a folder
   picker can tell that the workspace it added needs approval. `init(list:create:)` stays, and its
   result says `needsApproval` false; `init(list:add:)` takes a closure that answers the result.
+
+Nothing breaks a build: no case was added to an existing enum.
+
+## Added in 2.5.0
+
+Everything is an addition, and nothing public is removed or changes its signature. The control
+channel stays at protocol version 1. A 2.4.0 client never sees the `settings` part and has no use
+for the new methods. A 2.5.0 client against an older server, or against a WebSocket connection,
+gets no `settings` part, so `supportsSettings` is false and it offers nothing of this release.
+
+- The `settings` part (`ControlPart.settings`): one `ServerSettings`, with every field required.
+  `scrollback_lines`; `check_intervals` (`CheckIntervalsValue`: `fast`, `normal`, `slow`, in
+  seconds); `notification_source` (`osc-9-777` or `osc-7501`, kept as sent); `remote`
+  (`RemoteAccessState`: `enabled`, `port`, and `error` when the server could not listen, left out
+  otherwise); and `mcp` (`MCPState`: `port`, the configured one; `status`, one of `stopped`,
+  `starting`, `running` and `failed`, kept as sent; `status_port`, the port the status speaks of,
+  left out for `stopped`; and `message`, the reason of `failed`, left out otherwise). The part never
+  connects the store.
+- Seven methods. `settings.update` (`SettingsUpdateParams`: `scrollback_lines`, `check_intervals`
+  (`CheckIntervalsChange`: `fast`, `normal`, `slow`), `notification_source`, `remote_enabled`,
+  `remote_port` and `mcp_port`, each optional and left out when nil, so that the setting is kept;
+  an empty change is sent as it is) answers `{}`. `settings.restart_mcp` takes `{}` and answers
+  `{}`. `settings.remote_access` takes `{}` and answers a `RemoteAccessResult` whose `url` is
+  always written, as null when the server has no address to give. The URL holds the access token,
+  so show it only where the user asked for it, and keep no copy. `agent.create`
+  (`AgentCreateParams`: `name`, `command`, `default_arguments`, which reads empty when absent)
+  answers an `AgentCreateResult` with the new agent's id. `agent.update` (`AgentUpdateParams`:
+  `agent` and the optional `name`, `command` and `default_arguments`, where a field that is not
+  sent keeps its value and an empty `default_arguments` clears it), `agent.move` (`AgentMoveParams`:
+  `agent`, `to`) and `agent.delete` (`AgentParams`: `agent`) answer `{}`. The errors are the existing
+  codes: `invalid`, `not-found` and `failed`, and `unknown-method` for all seven on a connection
+  that is not the local socket.
+- All of it is served on the Unix socket of the serving Mac only. A WebSocket client is answered
+  `unknown-method` and nothing changes. The `agents` part is unchanged and goes to every client.
+- On `WorkspaceStore`: `settings` (nil until a `settings` part arrives, replaced only when the
+  decoded value differs, and kept across a drop), `supportsSettings`, and the requests
+  `updateSettings(_:)`, `restartMCP()`, `remoteAccessURL()` (answers the URL or nil, and is stored
+  nowhere), `createAgent(name:command:defaultArguments:)` (answers the new agent's id),
+  `updateAgent(_:name:command:defaultArguments:)`, `moveAgent(_:to:)` and `deleteAgent(_:)`. A
+  request throws the server's `ControlError` unchanged.
 
 Nothing breaks a build: no case was added to an existing enum.
 

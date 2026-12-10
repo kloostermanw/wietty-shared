@@ -88,6 +88,11 @@ public final class WorkspaceStore {
     public private(set) var config: [WorkspaceConfigState]?
     /// The serving Mac carries each workspace's config, and its changes, over the channel.
     public var supportsConfig: Bool { config != nil }
+    /// The serving Mac's settings. Nil until a `settings` part arrived, which only the local
+    /// socket of the Mac's own window sends. Kept across a drop, as `config` is.
+    public private(set) var settings: ServerSettings?
+    /// The serving Mac carries its settings, and their changes, over this channel.
+    public var supportsSettings: Bool { settings != nil }
     /// The entry of one workspace, or nil without a `config` part or for a workspace it does not list.
     public func config(of workspace: UUID) -> WorkspaceConfigState? {
         config?.first { $0.workspace == workspace }
@@ -356,6 +361,10 @@ public final class WorkspaceStore {
                 // Not a part that connects the store either.
                 guard let decoded = try? ControlJSON.decode([WorkspaceConfigState].self, from: value) else { return }
                 if config != decoded { config = decoded }
+            case ControlPart.settings:
+                // Not a part that connects the store either.
+                guard let decoded = try? ControlJSON.decode(ServerSettings.self, from: value) else { return }
+                if settings != decoded { settings = decoded }
             default:
                 return
             }
@@ -662,6 +671,49 @@ public final class WorkspaceStore {
         _ = try await request(ControlMethod.configSetShellInit,
                               params: Self.encoded(ConfigShellInitParams(workspace: workspace, lines: lines)))
     }
+
+    // MARK: Settings
+
+    public func updateSettings(_ change: SettingsUpdateParams) async throws {
+        _ = try await request(ControlMethod.settingsUpdate, params: Self.encoded(change))
+    }
+
+    public func restartMCP() async throws {
+        _ = try await request(ControlMethod.settingsRestartMCP, params: ControlJSON.emptyObject)
+    }
+
+    /// The URL of this Mac's remote access, or nil when there is none. It holds the access
+    /// token: the store keeps no copy and logs nothing of it, and neither may the caller.
+    public func remoteAccessURL() async throws -> String? {
+        let result: RemoteAccessResult = try await call(ControlMethod.settingsRemoteAccess, EmptyParams())
+        return result.url
+    }
+
+    /// Answers with the new agent's id.
+    public func createAgent(name: String, command: String, defaultArguments: String = "") async throws -> UUID {
+        let result: AgentCreateResult = try await call(
+            ControlMethod.agentCreate,
+            AgentCreateParams(name: name, command: command, defaultArguments: defaultArguments))
+        return result.agent
+    }
+
+    /// A nil field keeps the agent's value; an empty `defaultArguments` clears it.
+    public func updateAgent(_ agent: UUID, name: String? = nil, command: String? = nil,
+                            defaultArguments: String? = nil) async throws {
+        _ = try await request(ControlMethod.agentUpdate,
+                              params: Self.encoded(AgentUpdateParams(agent: agent, name: name, command: command,
+                                                                     defaultArguments: defaultArguments)))
+    }
+
+    public func moveAgent(_ agent: UUID, to: Int) async throws {
+        _ = try await request(ControlMethod.agentMove, params: Self.encoded(AgentMoveParams(agent: agent, to: to)))
+    }
+
+    public func deleteAgent(_ agent: UUID) async throws {
+        _ = try await request(ControlMethod.agentDelete, params: Self.encoded(AgentParams(agent: agent)))
+    }
+
+    private struct EmptyParams: Encodable {}
 
     private func call<Params: Encodable, Answer: Decodable>(_ method: String, _ params: Params) async throws -> Answer {
         let data = try await request(method, params: Self.encoded(params))
