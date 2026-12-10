@@ -19,7 +19,7 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
 | `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
 | `ControlEvent`, `ProgramStatus`, `Agent` | What a server tells every connection as it happens (bell, notification, program status, attention cleared, show terminal), the status of a row's program, and one of the serving Mac's agents |
-| `WorkspaceStore` | One Mac's workspaces, groups, agents, jobs, config and events, the actions on their terminals and jobs, the management of workspaces and groups, and the reading and editing of each workspace's config, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
+| `WorkspaceStore` | One Mac's workspaces, groups, agents, jobs, config, settings and events, the actions on their terminals and jobs, the management of workspaces and groups, the reading and editing of each workspace's config, and (for the serving Mac's own window) the reading and changing of its settings and its agents list, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
 | `DirectoryBrowserModel` | What a folder picker needs to browse the serving Mac's folders and add one as a workspace (2.2.0), with no view in it |
 | `LogFeed`, `LogLines`, `LogFeedLine` | A feed of one job's log for a view that shows it, and the rule of a `log` message as a plain value (2.3.0), with no view in it |
 | `WorkspaceStoresController` | Maps saved connections to live `WorkspaceStore`s |
@@ -156,7 +156,9 @@ The control channel (`WorkspaceStore`):
 - `settings` (2.5.0) is the serving Mac's settings, and `supportsSettings` is true once a `settings`
   part has arrived. Gate everything of settings on `supportsSettings`, which only the store of the
   serving Mac's own window has (its Unix socket). A store of another Mac, over a WebSocket, never
-  gets the part and has its requests answered `unknown-method`. A port that is in use is a success
+  gets the part and has its requests answered `unknown-method`. That holds for the four agent
+  requests too (`createAgent`, `updateAgent`, `moveAgent`, `deleteAgent`): every client gets the
+  `agents` part, but only where `supportsSettings` may it offer to change the list. A port that is in use is a success
   of the request and an error in the state: `updateSettings(_:)` returns, and the failure shows in
   `settings.remote.error` or in `settings.mcp` with `status` `failed` and its `message`.
 
@@ -392,7 +394,7 @@ channel stays at protocol version 1. A 2.4.0 client never sees the `settings` pa
 for the new methods. A 2.5.0 client against an older server, or against a WebSocket connection,
 gets no `settings` part, so `supportsSettings` is false and it offers nothing of this release.
 
-- The `settings` part (`ControlPart.settings`): one `ServerSettings`, with every field required.
+- The `settings` part (`ControlPart.settings`): one `ServerSettings`. Every field is required except the three named below as left out.
   `scrollback_lines`; `check_intervals` (`CheckIntervalsValue`: `fast`, `normal`, `slow`, in
   seconds); `notification_source` (`osc-9-777` or `osc-7501`, kept as sent); `remote`
   (`RemoteAccessState`: `enabled`, `port`, and `error` when the server could not listen, left out
