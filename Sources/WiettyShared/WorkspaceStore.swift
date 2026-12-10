@@ -682,7 +682,8 @@ public final class WorkspaceStore {
         _ = try await request(ControlMethod.settingsRestartMCP, params: ControlJSON.emptyObject)
     }
 
-    /// The URL of this Mac's remote access, or nil when there is none. It holds the access
+    /// The URL of this Mac's remote access, or nil when the server has no network address to
+    /// give (it answers whether or not remote access is on). It holds the access
     /// token: the store keeps no copy and logs nothing of it, and neither may the caller.
     public func remoteAccessURL() async throws -> String? {
         let result: RemoteAccessResult = try await call(ControlMethod.settingsRemoteAccess, EmptyParams())
