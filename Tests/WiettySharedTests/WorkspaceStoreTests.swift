@@ -2030,3 +2030,180 @@ struct WorkspaceStoreTests {
         #expect(model.lastAdded == WorkspaceCreateResult(workspace: Self.rowA, needsApproval: true))
     }
 }
+
+// MARK: - Settings
+
+extension WorkspaceStoreTests {
+    nonisolated static let agentID = UUID(uuidString: "AAAAAAAA-0000-1111-2222-333333333333")!
+    nonisolated static let agentJSON = #""AAAAAAAA-0000-1111-2222-333333333333""#
+
+    static func sampleSettings(scrollback: Int = 10000) -> ServerSettings {
+        ServerSettings(scrollbackLines: scrollback,
+                       checkIntervals: CheckIntervalsValue(fast: 5, normal: 30, slow: 300),
+                       notificationSource: "osc-9-777",
+                       remote: RemoteAccessState(enabled: false, port: 7434),
+                       mcp: MCPState(port: 7500, status: MCPState.Status.running, statusPort: 7500))
+    }
+
+    static func settingsPart(_ value: ServerSettings) throws -> ControlMessage {
+        .state(part: ControlPart.settings, value: try ControlJSON.encode(value))
+    }
+
+    nonisolated static let settingsCases: [Case] = [
+        Case(name: "updateSettings", act: { try await $0.updateSettings(SettingsUpdateParams(mcpPort: 7500)) },
+             method: "settings.update", params: #"{"mcp_port":7500}"#, answer: "{}"),
+        Case(name: "updateSettings empty", act: { try await $0.updateSettings(SettingsUpdateParams()) },
+             method: "settings.update", params: "{}", answer: "{}"),
+        Case(name: "restartMCP", act: { try await $0.restartMCP() },
+             method: "settings.restart_mcp", params: "{}", answer: "{}"),
+        Case(name: "remoteAccessURL", act: { _ = try await $0.remoteAccessURL() },
+             method: "settings.remote_access", params: "{}", answer: #"{"url":null}"#),
+        Case(name: "createAgent", act: { _ = try await $0.createAgent(name: "Codex", command: "codex") },
+             method: "agent.create", params: #"{"command":"codex","default_arguments":"","name":"Codex"}"#,
+             answer: #"{"agent":\#(agentJSON)}"#),
+        Case(name: "updateAgent", act: { try await $0.updateAgent(WorkspaceStoreTests.agentID, defaultArguments: "") },
+             method: "agent.update", params: #"{"agent":\#(agentJSON),"default_arguments":""}"#, answer: "{}"),
+        Case(name: "moveAgent", act: { try await $0.moveAgent(WorkspaceStoreTests.agentID, to: 1) },
+             method: "agent.move", params: #"{"agent":\#(agentJSON),"to":1}"#, answer: "{}"),
+        Case(name: "deleteAgent", act: { try await $0.deleteAgent(WorkspaceStoreTests.agentID) },
+             method: "agent.delete", params: #"{"agent":\#(agentJSON)}"#, answer: "{}"),
+    ]
+
+    @Test(arguments: settingsCases)
+    func eachSettingsRequestSendsItsMethodAndParams(_ c: Case) async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let act = c.act
+        let pending = Task { try await act(store) }
+        let sent = try #require(await request(1, on: link, after: 2))
+        #expect(sent.method == c.method)
+        #expect(sent.params == c.params)
+        link.deliver(Self.success(1, c.answer))
+        try await value(of: pending)
+    }
+
+    @Test(arguments: settingsCases, ["unknown-method", "invalid", "not-found", "failed"])
+    func eachSettingsRequestSurfacesTheServersError(_ c: Case, _ code: String) async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let act = c.act
+        let pending = Task { try await act(store) }
+        _ = await link.sent.first(2)
+        let refusal = ControlError(code: code, message: "The server's words.")
+        link.deliver(.response(id: 1, outcome: .failure(refusal)))
+        #expect(await failure(of: pending) == refusal)
+        #expect(h.store.state == .connected)
+    }
+
+    @Test func remoteAccessURLAnswersTheStringAndKeepsNoCopy() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let settings = Self.sampleSettings()
+        link.deliver(try Self.settingsPart(settings))
+        await link.settled()
+        let store = h.store
+        let asked = Task { try await store.remoteAccessURL() }
+        _ = await link.sent.first(2)
+        link.deliver(Self.success(1, #"{"url":"http://192.0.2.1:7434/?token=test"}"#))
+        #expect(try await value(of: asked) == "http://192.0.2.1:7434/?token=test")
+        #expect(h.store.settings == settings)
+    }
+
+    @Test func remoteAccessURLIsNilWhenTheServerHasNone() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let asked = Task { try await store.remoteAccessURL() }
+        _ = await link.sent.first(2)
+        link.deliver(Self.success(1, #"{"url":null}"#))
+        #expect(try await value(of: asked) == nil)
+        #expect(h.store.settings == nil)
+    }
+
+    @Test func createAgentAnswersTheNewAgentsId() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let asked = Task { try await store.createAgent(name: "Codex", command: "codex", defaultArguments: "--x") }
+        let sent = try #require(await request(1, on: link, after: 2))
+        #expect(sent.params == #"{"command":"codex","default_arguments":"--x","name":"Codex"}"#)
+        link.deliver(Self.success(1, #"{"agent":\#(Self.agentJSON)}"#))
+        #expect(try await value(of: asked) == Self.agentID)
+    }
+
+    @Test func aServerThatSendsNoSettingsPartDoesNotSupportSettings() async throws {
+        let h = Harness()
+        let link = try await h.connected([Self.workspace("a")])
+        link.deliver(try Self.agentsPartForSettingsTests())
+        link.deliver(try Self.configPart([]))
+        await link.settled()
+        #expect(h.store.settings == nil)
+        #expect(!h.store.supportsSettings)
+    }
+
+    static func agentsPartForSettingsTests() throws -> ControlMessage {
+        .state(part: ControlPart.agents, value: try ControlJSON.encode([Agent]()))
+    }
+
+    @Test func aSettingsPartSupportsSettingsAndIsKeptAcrossADrop() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let settings = Self.sampleSettings()
+        link.deliver(try Self.settingsPart(settings))
+        await link.settled()
+        #expect(h.store.settings == settings)
+        #expect(h.store.supportsSettings)
+
+        link.close()
+        await link.settled()
+        await until { h.store.state != .connected }
+        #expect(h.store.state != .connected)
+        #expect(h.store.settings == settings)
+        #expect(h.store.supportsSettings)
+    }
+
+    @Test func aSettingsPartThatDoesNotDecodeLeavesTheSettingsAsTheyWere() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        link.deliver(.state(part: ControlPart.settings, value: Data("7".utf8)))
+        await link.settled()
+        #expect(h.store.settings == nil)
+        #expect(!h.store.supportsSettings)
+
+        let kept = Self.sampleSettings()
+        link.deliver(try Self.settingsPart(kept))
+        link.deliver(.state(part: ControlPart.settings, value: Data(#"{"scrollback_lines":1}"#.utf8)))
+        await link.settled()
+        #expect(h.store.settings == kept)
+    }
+
+    @Test func aSettingsPartAloneNeverConnectsTheStore() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        link.deliver(.hello(protocolVersion: Self.version))
+        link.deliver(try Self.settingsPart(Self.sampleSettings()))
+        await link.settled()
+        #expect(h.store.state == .connecting)
+        #expect(h.store.supportsSettings)
+    }
+
+    @Test func anEqualSettingsPartTellsNoObserver() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let settings = Self.sampleSettings()
+        link.deliver(try Self.settingsPart(settings))
+        await link.settled()
+        let changes = TestLog<String>()
+        withObservationTracking { _ = h.store.settings } onChange: { changes.append("settings") }
+        link.deliver(try Self.settingsPart(settings))
+        await link.settled()
+        #expect(changes.all.isEmpty)
+
+        link.deliver(try Self.settingsPart(Self.sampleSettings(scrollback: 500)))
+        await link.settled()
+        #expect(changes.all == ["settings"])
+    }
+}
