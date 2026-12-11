@@ -161,6 +161,12 @@ The control channel (`WorkspaceStore`):
   `agents` part, but only where `supportsSettings` may it offer to change the list. A port that is in use is a success
   of the request and an error in the state: `updateSettings(_:)` returns, and the failure shows in
   `settings.remote.error` or in `settings.mcp` with `status` `failed` and its `message`.
+  `restartMCP()` returns at once, before the restart is done, so read its outcome from
+  `settings.mcp` as well. A change is saved before it takes effect: when the server cannot write
+  its settings file the request throws `failed` and nothing changed, so put the control back to
+  what the state says. A number out of range is clamped by the server and answered as a success,
+  so draw the value of the `settings` part, not the one that was sent. The part a change causes
+  arrives before the request returns.
 
 The terminal stream:
 
@@ -413,7 +419,8 @@ gets no `settings` part, so `supportsSettings` is false and it offers nothing of
   answers an `AgentCreateResult` with the new agent's id. `agent.update` (`AgentUpdateParams`:
   `agent` and the optional `name`, `command` and `default_arguments`, where a field that is not
   sent keeps its value and an empty `default_arguments` clears it), `agent.move` (`AgentMoveParams`:
-  `agent`, `to`) and `agent.delete` (`AgentParams`: `agent`) answer `{}`. The errors are the existing
+  `agent`, and `to`, the agent's index after the move) and `agent.delete` (`AgentParams`: `agent`)
+  answer `{}`. The errors are the existing
   codes: `invalid`, `not-found` and `failed`, and `unknown-method` for all seven on a connection
   that is not the local socket.
 - All of it is served on the Unix socket of the serving Mac only. A WebSocket client is answered
