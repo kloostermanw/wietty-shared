@@ -2234,10 +2234,15 @@ extension WorkspaceStoreTests {
         #expect(h.store.notices == [])
         #expect(h.store.supportsNotices)
 
+        let kept = [ServerNotice(id: Self.noticeID, message: "Could not save settings: x")]
+        link.deliver(try Self.noticesPart(kept))
+        await link.settled()
+        #expect(h.store.notices == kept)
         link.close()
         await link.settled()
         await until { h.store.state != .connected }
         #expect(h.store.state != .connected)
+        #expect(h.store.notices == kept)
         #expect(h.store.supportsNotices)
     }
 

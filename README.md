@@ -20,7 +20,7 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
 | `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
 | `ControlEvent`, `ProgramStatus`, `Agent` | What a server tells every connection as it happens (bell, notification, program status, attention cleared, show terminal), the status of a row's program, and one of the serving Mac's agents |
-| `WorkspaceStore` | One Mac's workspaces, groups, agents, jobs, config, settings and events, the actions on their terminals and jobs, the management of workspaces and groups, the reading and editing of each workspace's config, and (for the serving Mac's own window) the reading and changing of its settings and its agents list, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
+| `WorkspaceStore` | One Mac's workspaces, groups, agents, jobs, config, settings and events, the actions on their terminals and jobs, the management of workspaces and groups, the reading and editing of each workspace's config, and (for the serving Mac's own window) the reading and changing of its settings and its agents list and of the notices it keeps for that window, over a `ControlLink`: the handshake, the state, the requests, and the retry after a drop |
 | `DirectoryBrowserModel` | What a folder picker needs to browse the serving Mac's folders and add one as a workspace (2.2.0), with no view in it |
 | `LogFeed`, `LogLines`, `LogFeedLine` | A feed of one job's log for a view that shows it, and the rule of a `log` message as a plain value (2.3.0), with no view in it |
 | `WorkspaceStoresController` | Maps saved connections to live `WorkspaceStore`s |
@@ -452,8 +452,10 @@ gets no `notices` part, so `supportsNotices` is false and it offers nothing of t
 
 - The `notices` part (`ControlPart.notices`): a list of `ServerNotice`, each with an `id` and a
   `message`, both required. An empty list is a part. The part never connects the store.
-- One method. `notice.dismiss` (`NoticeParams`: `notice`, the id) answers `{}`. The errors are the
-  existing codes, and `unknown-method` on a connection that is not the local socket.
+- One method. `notice.dismiss` (`NoticeParams`: `notice`, the id) answers `{}`, also for an id
+  that is not in the list: the notice is gone, which is what was asked. The errors are `invalid`
+  for params that do not decode, and `unknown-method` on a connection that is not the local
+  socket.
 - Served on the Unix socket of the serving Mac only. A WebSocket client is answered
   `unknown-method` and nothing changes.
 - On `WorkspaceStore`: `notices` (nil until a `notices` part arrives, replaced only when the
