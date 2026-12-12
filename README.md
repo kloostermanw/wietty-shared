@@ -16,6 +16,7 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `JobWorkspace`, `JobRow`, `JobState`, `JobKind`, `JobRef`, `LogChunk` | The `jobs` state part of the control channel, the name of one process, test or check, and the `log` message (2.3.0) |
 | `WorkspaceConfigState`, `ProcessDefinition`, `TestDefinition`, `CheckDefinition`, `AgentRowDefinition`, `TerminalRowDefinition`, `ProcessValue`, `TestValue`, `CheckValue`, `ConfigItemValue`, `ConfigRowKind` and the `Config...Params` | The `config` state part of the control channel (what each workspace's `wietty.json` says, whether it is in sync and which lines wait for approval) and the params of the `config.*` methods (2.4.0) |
 | `ServerSettings`, `CheckIntervalsValue`, `RemoteAccessState`, `MCPState`, `SettingsUpdateParams`, `CheckIntervalsChange`, `RemoteAccessResult`, `AgentCreateParams`, `AgentCreateResult`, `AgentUpdateParams`, `AgentMoveParams`, `AgentParams` | The `settings` state part of the control channel (the serving Mac's scrollback, check intervals, notification source, remote access and MCP server) and the params and results of the `settings.*` and `agent.*` methods (2.5.0) |
+| `ServerNotice`, `NoticeParams` | The `notices` state part of the control channel (the failures of the serving Mac that nobody waits for) and the params of `notice.dismiss` (2.6.0) |
 | `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
 | `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
 | `ControlEvent`, `ProgramStatus`, `Agent` | What a server tells every connection as it happens (bell, notification, program status, attention cleared, show terminal), the status of a row's program, and one of the serving Mac's agents |
@@ -167,6 +168,14 @@ The control channel (`WorkspaceStore`):
   what the state says. A number out of range is clamped by the server and answered as a success,
   so draw the value of the `settings` part, not the one that was sent. The part a change causes
   arrives before the request returns.
+- `notices` (2.6.0) is the serving Mac's open notices, a failure nobody waits for, and
+  `supportsNotices` is true once a `notices` part has arrived (an empty list is a part). Gate
+  everything of notices on `supportsNotices`, which only the store of the serving Mac's own window
+  has (its Unix socket). A store of another Mac never gets the part and has `dismissNotice(_:)`
+  answered `unknown-method`. Show a notice until it is dismissed, and dismiss it with
+  `dismissNotice(_:)`. `TerminalRow.ended` is true when the row's terminal has ended (the serving
+  Mac sends an empty `jobName`). It is not `exited`, which is also true for an agent that is back
+  at its shell.
 
 The terminal stream:
 
@@ -431,6 +440,26 @@ gets no `settings` part, so `supportsSettings` is false and it offers nothing of
   nowhere), `createAgent(name:command:defaultArguments:)` (answers the new agent's id),
   `updateAgent(_:name:command:defaultArguments:)`, `moveAgent(_:to:)` and `deleteAgent(_:)`. A
   request throws the server's `ControlError` unchanged.
+
+Nothing breaks a build: no case was added to an existing enum.
+
+## Added in 2.6.0
+
+Everything is an addition, and nothing public is removed or changes its signature. The control
+channel stays at protocol version 1. A 2.5.0 client never sees the `notices` part and has no use
+for the new method. A 2.6.0 client against an older server, or against a WebSocket connection,
+gets no `notices` part, so `supportsNotices` is false and it offers nothing of this release.
+
+- The `notices` part (`ControlPart.notices`): a list of `ServerNotice`, each with an `id` and a
+  `message`, both required. An empty list is a part. The part never connects the store.
+- One method. `notice.dismiss` (`NoticeParams`: `notice`, the id) answers `{}`. The errors are the
+  existing codes, and `unknown-method` on a connection that is not the local socket.
+- Served on the Unix socket of the serving Mac only. A WebSocket client is answered
+  `unknown-method` and nothing changes.
+- On `WorkspaceStore`: `notices` (nil until a `notices` part arrives, replaced only when the
+  decoded value differs, and kept across a drop), `supportsNotices` and `dismissNotice(_:)`, which
+  throws the server's `ControlError` unchanged.
+- On `TerminalRow`: `ended`, true only for a `jobName` that is the empty string.
 
 Nothing breaks a build: no case was added to an existing enum.
 
