@@ -93,6 +93,11 @@ public final class WorkspaceStore {
     public private(set) var settings: ServerSettings?
     /// The serving Mac carries its settings, and their changes, over this channel.
     public var supportsSettings: Bool { settings != nil }
+    /// The serving Mac's open notices. Nil until a `notices` part arrived (an empty list is a
+    /// part), which only the local socket of the Mac's own window sends. Kept across a drop.
+    public private(set) var notices: [ServerNotice]?
+    /// The serving Mac carries its notices, and their dismissal, over this channel.
+    public var supportsNotices: Bool { notices != nil }
     /// The entry of one workspace, or nil without a `config` part or for a workspace it does not list.
     public func config(of workspace: UUID) -> WorkspaceConfigState? {
         config?.first { $0.workspace == workspace }
@@ -365,6 +370,10 @@ public final class WorkspaceStore {
                 // Not a part that connects the store either.
                 guard let decoded = try? ControlJSON.decode(ServerSettings.self, from: value) else { return }
                 if settings != decoded { settings = decoded }
+            case ControlPart.notices:
+                // Not a part that connects the store either.
+                guard let decoded = try? ControlJSON.decode([ServerNotice].self, from: value) else { return }
+                if notices != decoded { notices = decoded }
             default:
                 return
             }
@@ -712,6 +721,11 @@ public final class WorkspaceStore {
 
     public func deleteAgent(_ agent: UUID) async throws {
         _ = try await request(ControlMethod.agentDelete, params: Self.encoded(AgentParams(agent: agent)))
+    }
+
+    /// Dismisses one notice of the serving Mac. Only its own window's socket serves it.
+    public func dismissNotice(_ notice: UUID) async throws {
+        _ = try await request(ControlMethod.noticeDismiss, params: Self.encoded(NoticeParams(notice: notice)))
     }
 
     private struct EmptyParams: Encodable {}

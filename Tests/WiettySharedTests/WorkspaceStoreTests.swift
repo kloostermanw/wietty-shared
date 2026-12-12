@@ -2206,4 +2206,104 @@ extension WorkspaceStoreTests {
         await link.settled()
         #expect(changes.all == ["settings"])
     }
+
+    // MARK: notices
+
+    static let noticeID = UUID(uuidString: "E621E1F8-C36C-495A-93FC-0C247A3E6E5F")!
+
+    static func noticesPart(_ value: [ServerNotice]) throws -> ControlMessage {
+        .state(part: ControlPart.notices, value: try ControlJSON.encode(value))
+    }
+
+    @Test func noNoticesPartMeansNoSupport() async throws {
+        let h = Harness()
+        let link = try await h.connected([Self.workspace("a")])
+        link.deliver(try Self.agentsPartForSettingsTests())
+        link.deliver(try Self.configPart([]))
+        link.deliver(try Self.settingsPart(Self.sampleSettings()))
+        await link.settled()
+        #expect(h.store.notices == nil)
+        #expect(!h.store.supportsNotices)
+    }
+
+    @Test func aNoticesPartEvenEmptySupportsNoticesAndIsKeptAcrossADrop() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        link.deliver(try Self.noticesPart([]))
+        await link.settled()
+        #expect(h.store.notices == [])
+        #expect(h.store.supportsNotices)
+
+        link.close()
+        await link.settled()
+        await until { h.store.state != .connected }
+        #expect(h.store.state != .connected)
+        #expect(h.store.supportsNotices)
+    }
+
+    @Test func aNoticesPartThatDoesNotDecodeLeavesTheNoticesAsTheyWere() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        link.deliver(.state(part: ControlPart.notices, value: Data("7".utf8)))
+        await link.settled()
+        #expect(h.store.notices == nil)
+
+        let kept = [ServerNotice(id: Self.noticeID, message: "Could not save settings: x")]
+        link.deliver(try Self.noticesPart(kept))
+        link.deliver(.state(part: ControlPart.notices, value: Data(#"[{"id":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F"}]"#.utf8)))
+        await link.settled()
+        #expect(h.store.notices == kept)
+    }
+
+    @Test func aNoticesPartAloneNeverConnectsTheStore() async throws {
+        let h = Harness()
+        h.store.start()
+        let link = try await h.link()
+        link.deliver(.hello(protocolVersion: Self.version))
+        link.deliver(try Self.noticesPart([]))
+        await link.settled()
+        #expect(h.store.state == .connecting)
+        #expect(h.store.supportsNotices)
+    }
+
+    @Test func anEqualNoticesPartTellsNoObserver() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let one = [ServerNotice(id: Self.noticeID, message: "a")]
+        link.deliver(try Self.noticesPart(one))
+        await link.settled()
+        let changes = TestLog<String>()
+        withObservationTracking { _ = h.store.notices } onChange: { changes.append("notices") }
+        link.deliver(try Self.noticesPart(one))
+        await link.settled()
+        #expect(changes.all.isEmpty)
+
+        link.deliver(try Self.noticesPart([]))
+        await link.settled()
+        #expect(changes.all == ["notices"])
+    }
+
+    @Test func dismissNoticeSendsItsMethodAndParams() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let pending = Task { try await store.dismissNotice(Self.noticeID) }
+        let sent = try #require(await request(1, on: link, after: 2))
+        #expect(sent.method == "notice.dismiss")
+        #expect(sent.params == #"{"notice":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F"}"#)
+        link.deliver(Self.success(1, "{}"))
+        try await value(of: pending)
+    }
+
+    @Test func dismissNoticeSurfacesUnknownMethodUnchanged() async throws {
+        let h = Harness()
+        let link = try await h.connected()
+        let store = h.store
+        let pending = Task { try await store.dismissNotice(Self.noticeID) }
+        _ = await link.sent.first(2)
+        let refusal = ControlError(code: "unknown-method", message: "Unknown method.")
+        link.deliver(.response(id: 1, outcome: .failure(refusal)))
+        #expect(await failure(of: pending) == refusal)
+        #expect(h.store.state == .connected)
+    }
 }
