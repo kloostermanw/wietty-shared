@@ -451,7 +451,9 @@ for the new method. A 2.6.0 client against an older server, or against a WebSock
 gets no `notices` part, so `supportsNotices` is false and it offers nothing of this release.
 
 - The `notices` part (`ControlPart.notices`): a list of `ServerNotice`, each with an `id` and a
-  `message`, both required. An empty list is a part. The part never connects the store.
+  `message`, both required. An empty list is a part. The part never connects the store. The
+  list is oldest first. The server keeps at most 20 open, and a failure whose sentence equals an
+  open notice's raises no second one, so the same failure after a dismissal has a new id.
 - One method. `notice.dismiss` (`NoticeParams`: `notice`, the id) answers `{}`, also for an id
   that is not in the list: the notice is gone, which is what was asked. The errors are `invalid`
   for params that do not decode, and `unknown-method` on a connection that is not the local
@@ -460,7 +462,9 @@ gets no `notices` part, so `supportsNotices` is false and it offers nothing of t
   `unknown-method` and nothing changes.
 - On `WorkspaceStore`: `notices` (nil until a `notices` part arrives, replaced only when the
   decoded value differs, and kept across a drop), `supportsNotices` and `dismissNotice(_:)`, which
-  throws the server's `ControlError` unchanged.
+  throws the server's `ControlError` unchanged. A dismissal the server never received (a lost
+  connection, a timeout) leaves the notice in the state. The Mac's window keeps such an id
+  hidden for as long as the state lists it and does not send the dismissal again.
 - On `TerminalRow`: `ended`, true only for a `jobName` that is the empty string.
 
 Nothing breaks a build: no case was added to an existing enum.
