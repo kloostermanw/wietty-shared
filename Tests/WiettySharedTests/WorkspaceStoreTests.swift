@@ -2056,6 +2056,8 @@ extension WorkspaceStoreTests {
              method: "settings.update", params: "{}", answer: "{}"),
         Case(name: "restartMCP", act: { try await $0.restartMCP() },
              method: "settings.restart_mcp", params: "{}", answer: "{}"),
+        Case(name: "setTerminalProfile", act: { try await $0.setTerminalProfile(TerminalProfileModelsTests.profile) },
+             method: "terminal.set_profile", params: ##"{"background":"#000000","cell_pixels":{"height":34,"width":16},"color_scheme":"dark","cursor":"#ff0000","desktop_notifications":false,"enquiry":"aGk=","foreground":"#ffffff","grapheme_clustering":true,"palette":["#000000","#ffffff"],"primary_attributes":[62,22,52],"secondary_attributes":[1,10,0],"xtversion":"wietty 1"}"##, answer: "{}"),
         Case(name: "remoteAccessURL", act: { _ = try await $0.remoteAccessURL() },
              method: "settings.remote_access", params: "{}", answer: #"{"url":null}"#),
         Case(name: "createAgent", act: { _ = try await $0.createAgent(name: "Codex", command: "codex") },
