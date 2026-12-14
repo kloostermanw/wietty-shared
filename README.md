@@ -102,8 +102,8 @@ The control channel (`WorkspaceStore`):
   `.unreachable` at once and tries again after the retry delay.
 - `events` (2.1.0) is one `AsyncStream<ControlEvent>` per store, made once and finished when the
   store is deinitialized, so it outlives links and reconnects. Give it one reader. It buffers
-  the newest 256 events while nobody reads, so a client that does not read it (the iPad) costs
-  nothing. An event is not state and a reconnect replays none: what is still open shows as
+  the newest 256 events while nobody reads, so a client that does not read it costs nothing. Both
+  apps read it: the Mac's window and the iPad app turn events into notifications. An event is not state and a reconnect replays none: what is still open shows as
   `needs_attention` and `status` on the rows. The server sends the state an event follows before
   the event, so read `workspaces` when an event arrives, not what the event carries beyond its
   row. An event of a name or value this version cannot read is skipped.
@@ -468,6 +468,22 @@ gets no `notices` part, so `supportsNotices` is false and it offers nothing of t
 - On `TerminalRow`: `ended`, true only for a `jobName` that is the empty string.
 
 Nothing breaks a build: no case was added to an existing enum.
+
+## Added in 2.7.0
+
+Everything is an addition, and nothing public is removed or changes its signature. The control
+channel stays at protocol version 1.
+
+- One method. `terminal.set_profile` (`TerminalProfileSettings`: `primary_attributes`,
+  `secondary_attributes`, `xtversion`, `enquiry` in base64, `color_scheme` as `light` or `dark`,
+  `foreground`, `background`, an optional `cursor`, `palette`, an optional `cell_pixels`
+  (`width`, `height`), `grapheme_clustering` and `desktop_notifications`) answers `{}`. This
+  Mac's window sends what its ghostty configuration resolves to, and the server answers a
+  terminal's queries from it. The type validates nothing, the server does.
+- Served on the Unix socket of the serving Mac only. A WebSocket client is answered
+  `unknown-method` and nothing changes.
+- On `WorkspaceStore`: `setTerminalProfile(_:)`, which throws the server's `ControlError`
+  unchanged.
 
 ## Removed in 2.0.0
 
