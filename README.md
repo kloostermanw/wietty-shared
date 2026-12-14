@@ -102,8 +102,8 @@ The control channel (`WorkspaceStore`):
   `.unreachable` at once and tries again after the retry delay.
 - `events` (2.1.0) is one `AsyncStream<ControlEvent>` per store, made once and finished when the
   store is deinitialized, so it outlives links and reconnects. Give it one reader. It buffers
-  the newest 256 events while nobody reads, so a client that does not read it (the iPad) costs
-  nothing. An event is not state and a reconnect replays none: what is still open shows as
+  the newest 256 events while nobody reads, so a client that does not read it costs nothing. Both
+  apps read it: the Mac's window and the iPad app turn events into notifications. An event is not state and a reconnect replays none: what is still open shows as
   `needs_attention` and `status` on the rows. The server sends the state an event follows before
   the event, so read `workspaces` when an event arrives, not what the event carries beyond its
   row. An event of a name or value this version cannot read is skipped.
