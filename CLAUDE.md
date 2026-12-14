@@ -18,17 +18,22 @@ copied into two clients.
 What belongs here and what does not:
 
 - **Here: the controlling side.** `WorkspaceStore`, `WorkspaceStoresController`, `ControlLink`,
-  `WebSocketControlLink`, `TerminalStreamConnection`, `RemoteTerminalConnection`,
-  `GridOwnership`, `RemoteEndpoints`, `RemoteConnection`, `RemoteConnectionsStore`,
-  `DirectoryBrowserModel` (the folder picker's logic, with no view) and `SecretStore`.
-  `RemoteTerminalConnection` is used by the iPadOS app only: the macOS app shows a terminal of
-  another Mac through `TerminalStreamConnection` (its `RemoteSocketLink`).
+  `WebSocketControlLink`, `TerminalStreamConnection`, `RemoteTerminalConnection`, `GridOwnership`,
+  `RemoteEndpoints`, `RemoteConnection`, `RemoteConnectionsStore`, `DirectoryBrowserModel` (the
+  folder picker's logic, with no view), `LogFeed` (one subscription to a job's log) and
+  `SecretStore`. `RemoteTerminalConnection` is used by the iPadOS app only: the macOS app shows a
+  terminal of another Mac through `TerminalStreamConnection` (its `RemoteSocketLink`).
 - **Here, for both sides: the control channel's messages.** `ControlMessage`, `ControlCodec`,
-  `ControlProtocol`, `ControlError`, the methods with their params and results, and the models
-  of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`, `GitChecks`), the `groups`
-  part (`GroupList`, `GroupItem`), the `agents` part (`Agent`), the `event` messages
-  (`ControlEvent`) and the row's `ProgramStatus`. The serving side of the macOS app encodes
-  with them and `WorkspaceStore` decodes with them, so a change to these types changes the server as well as the clients.
+  `ControlProtocol`, `ControlError`, the methods with their params and results, and the models of
+  the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`, `GitChecks`), the `groups` part
+  (`GroupList`, `GroupItem`), the `agents` part (`Agent`), the `jobs` part (`JobWorkspace`,
+  `JobRow`, `JobRef`, with `LogChunk` for the `log` message), the `config` part
+  (`WorkspaceConfigState` and the definitions it holds), the `settings` part (`ServerSettings`) and
+  the `notices` part (`ServerNotice`), the `event` messages (`ControlEvent`) and the row's
+  `ProgramStatus`. The `settings` and `notices` parts and their methods are for a session of the
+  serving Mac's own Unix socket only. The serving side of the macOS app encodes with them and
+  `WorkspaceStore` decodes with them, so a change to these types changes the server as well as the
+  clients.
 - **Here, for both sides: the stream's messages.** `StreamMessage`, `StreamProtocol`,
   `StreamCodec` and `StreamFrameReader`. The serving side of the macOS app (`WiettyCore`) links
   this package for them: `RemoteServer` speaks the WebSocket framing on `WS /attach`, and
@@ -36,11 +41,12 @@ What belongs here and what does not:
   which is that framing's only use. So a change to these types changes the server as well as
   the clients.
 - **Not here: the rest of the served side.** `RemoteServer`, `LocalStreamServer`,
-  `WorkspaceSerializer`, `GhosttyService`, `TerminalRelay`, `RawPTY`, `PaneStreamHub` stay in
-  the macOS repo, which is the only instance that serves.
+  `LocalControlServer`, `ControlDispatcher`, `ControlStateSource`, `GhosttyService`,
+  `TerminalRelay`, `RawPTY`, `PaneStreamHub` stay in the macOS repo, which is the only instance that
+  serves.
 - **Not here: either app's local types.** No `Project`, no `GitInfo`, no placeholder for a remote
-  workspace's non existent local folder. The macOS app keeps a `RemoteProjectAdapter` for that
-  precisely so it does not leak in here. A remote workspace has no filesystem, by design.
+  workspace's non existent local folder. Both apps draw the package's models as they are, so nothing
+  maps them. A remote workspace has no filesystem, by design.
 
 The protocol reference lives in the macOS repo at `docs/remote-access.md`.
 
@@ -70,8 +76,8 @@ Breaking any of these turns a shared package back into two copies, so they are n
   package builds for either platform without conditionals, and importing a UI framework would end
   that.
 - **iOS 17 and macOS 14 minimums.** The `@Observable` macro (iOS 17) is available, and
-  `WorkspaceStore`, `WorkspaceStoresController` and `RemoteConnectionsStore` use it. Nothing
-  here is an `ObservableObject` any more, so no type needs Combine.
+  `WorkspaceStore`, `WorkspaceStoresController`, `RemoteConnectionsStore`, `DirectoryBrowserModel`
+  and `LogFeed` use it. Nothing here is an `ObservableObject` any more, so no type needs Combine.
 - **Version honestly.** Both apps pin a released tag. A breaking signature change needs a new minor
   (as `onEnded` carrying a `TerminalEndReason` did in 0.2.0), not a patch, and a removal needs a
   new major (as 2.0.0 was for the client of the old control socket; the README lists what went).
