@@ -469,6 +469,22 @@ gets no `notices` part, so `supportsNotices` is false and it offers nothing of t
 
 Nothing breaks a build: no case was added to an existing enum.
 
+## Added in 2.7.0
+
+Everything is an addition, and nothing public is removed or changes its signature. The control
+channel stays at protocol version 1.
+
+- One method. `terminal.set_profile` (`TerminalProfileSettings`: `primary_attributes`,
+  `secondary_attributes`, `xtversion`, `enquiry` in base64, `color_scheme` as `light` or `dark`,
+  `foreground`, `background`, an optional `cursor`, `palette`, an optional `cell_pixels`
+  (`width`, `height`), `grapheme_clustering` and `desktop_notifications`) answers `{}`. This
+  Mac's window sends what its ghostty configuration resolves to, and the server answers a
+  terminal's queries from it. The type validates nothing, the server does.
+- Served on the Unix socket of the serving Mac only. A WebSocket client is answered
+  `unknown-method` and nothing changes.
+- On `WorkspaceStore`: `setTerminalProfile(_:)`, which throws the server's `ControlError`
+  unchanged.
+
 ## Removed in 2.0.0
 
 The client of the old control socket and of the REST actions is gone, because the Mac no longer
