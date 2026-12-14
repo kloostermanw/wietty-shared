@@ -31,7 +31,9 @@ What belongs here and what does not:
   (`WorkspaceConfigState` and the definitions it holds), the `settings` part (`ServerSettings`) and
   the `notices` part (`ServerNotice`), the `event` messages (`ControlEvent`) and the row's
   `ProgramStatus`. The `settings` and `notices` parts and their methods are for a session of the
-  serving Mac's own Unix socket only. The serving side of the macOS app encodes with them and
+  serving Mac's own Unix socket only, and so is `terminal.set_profile` (`TerminalProfileSettings`),
+  with which that Mac's window says what a terminal answers a program that asks about it. That
+  type validates nothing, the server does. The serving side of the macOS app encodes with them and
   `WorkspaceStore` decodes with them, so a change to these types changes the server as well as the
   clients.
 - **Here, for both sides: the stream's messages.** `StreamMessage`, `StreamProtocol`,
