@@ -691,6 +691,12 @@ public final class WorkspaceStore {
         _ = try await request(ControlMethod.settingsRestartMCP, params: ControlJSON.emptyObject)
     }
 
+    /// Asks the serving process to stop. It answers before it goes, and every terminal
+    /// it has is closed. Refused by a server whose process is not its own to end.
+    public func stopServer() async throws {
+        _ = try await request(ControlMethod.serverStop, params: ControlJSON.emptyObject)
+    }
+
     public func setTerminalProfile(_ profile: TerminalProfileSettings) async throws {
         _ = try await request(ControlMethod.terminalSetProfile, params: Self.encoded(profile))
     }
