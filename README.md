@@ -502,7 +502,8 @@ so a caller that builds one still compiles.
   missing `server` as unknown (`ServerSettings.server` is nil).
 - One method. `server.stop` takes `{}` and answers `{}`, then the serving process closes every
   terminal and exits. Served on the Unix socket of the serving Mac only. A WebSocket client is
-  answered `unknown-method` and nothing changes.
+  answered `unknown-method` and nothing changes. A server whose process is not its own to end
+  answers `failed`, "This server cannot be stopped by request.".
 - On `WorkspaceStore`: `stopServer()`, which throws the server's `ControlError` unchanged.
 
 ## Removed in 2.0.0

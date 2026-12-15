@@ -50,6 +50,13 @@ struct SettingsModelsTests {
         #expect(object["server"] == nil)
     }
 
+    @Test func theServerRoundTrips() throws {
+        var value = Self.settings()
+        value.server = ServerInfo(build: "A+B", setupError: "no socket")
+        let back = try decode(ServerSettings.self, try text(value))
+        #expect(back == value)
+    }
+
     @Test func errorAndMessageRoundTrip() throws {
         let value = Self.settings(remote: RemoteAccessState(enabled: true, port: 7434, error: "in use"),
                                   mcp: MCPState(port: 7433, status: MCPState.Status.failed, message: "bind"))
