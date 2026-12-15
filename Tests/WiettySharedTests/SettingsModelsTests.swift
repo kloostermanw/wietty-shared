@@ -32,6 +32,24 @@ struct SettingsModelsTests {
         #expect(try text(value) == Self.literal)
     }
 
+    @Test func aSettingsPartWithoutServerDecodes() throws {
+        let value = try decode(ServerSettings.self, Self.literal)
+        #expect(value.server == nil)
+    }
+
+    @Test func aSettingsPartCarriesTheServer() throws {
+        let json = Self.literal.replacingOccurrences(of: #"{"check_intervals""#,
+                                                     with: #"{"server":{"build":"A+B","setup_error":null},"check_intervals""#)
+        let value = try decode(ServerSettings.self, json)
+        #expect(value.server == ServerInfo(build: "A+B", setupError: nil))
+    }
+
+    @Test func aNilServerIsNotEncoded() throws {
+        let data = try ControlJSON.encode(Self.settings())
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["server"] == nil)
+    }
+
     @Test func errorAndMessageRoundTrip() throws {
         let value = Self.settings(remote: RemoteAccessState(enabled: true, port: 7434, error: "in use"),
                                   mcp: MCPState(port: 7433, status: MCPState.Status.failed, message: "bind"))

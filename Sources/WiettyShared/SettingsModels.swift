@@ -19,7 +19,8 @@ extension ControlPart {
 
 // MARK: - The `settings` part
 
-/// The serving Mac's settings. Every field is required when decoding.
+/// The serving Mac's settings. Every field is required when decoding, except `server`, which a
+/// server before 2.8.0 does not send.
 public struct ServerSettings: Codable, Equatable, Sendable {
     public var scrollbackLines: Int
     public var checkIntervals: CheckIntervalsValue
@@ -27,14 +28,17 @@ public struct ServerSettings: Codable, Equatable, Sendable {
     public var notificationSource: String
     public var remote: RemoteAccessState
     public var mcp: MCPState
+    /// Who serves. Nil when the server does not say (before 2.8.0).
+    public var server: ServerInfo?
 
     public init(scrollbackLines: Int, checkIntervals: CheckIntervalsValue, notificationSource: String,
-                remote: RemoteAccessState, mcp: MCPState) {
+                remote: RemoteAccessState, mcp: MCPState, server: ServerInfo? = nil) {
         self.scrollbackLines = scrollbackLines
         self.checkIntervals = checkIntervals
         self.notificationSource = notificationSource
         self.remote = remote
         self.mcp = mcp
+        self.server = server
     }
 }
 
