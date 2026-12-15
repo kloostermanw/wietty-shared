@@ -16,6 +16,7 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `JobWorkspace`, `JobRow`, `JobState`, `JobKind`, `JobRef`, `LogChunk` | The `jobs` state part of the control channel, the name of one process, test or check, and the `log` message (2.3.0) |
 | `WorkspaceConfigState`, `ProcessDefinition`, `TestDefinition`, `CheckDefinition`, `AgentRowDefinition`, `TerminalRowDefinition`, `ProcessValue`, `TestValue`, `CheckValue`, `ConfigItemValue`, `ConfigRowKind` and the `Config...Params` | The `config` state part of the control channel (what each workspace's `wietty.json` says, whether it is in sync and which lines wait for approval) and the params of the `config.*` methods (2.4.0) |
 | `ServerSettings`, `CheckIntervalsValue`, `RemoteAccessState`, `MCPState`, `SettingsUpdateParams`, `CheckIntervalsChange`, `RemoteAccessResult`, `AgentCreateParams`, `AgentCreateResult`, `AgentUpdateParams`, `AgentMoveParams`, `AgentParams` | The `settings` state part of the control channel (the serving Mac's scrollback, check intervals, notification source, remote access and MCP server) and the params and results of the `settings.*` and `agent.*` methods (2.5.0) |
+| `ServerInfo` | Who serves, the `server` object of the `settings` part, and the name of the `server.stop` method (2.8.0) |
 | `ServerNotice`, `NoticeParams` | The `notices` state part of the control channel (the failures of the serving Mac that nobody waits for) and the params of `notice.dismiss` (2.6.0) |
 | `ControlMethod`, `ControlPart`, `ControlJSON`, and the params and results | The names of the methods and parts, what each method takes and answers, and the one JSON encoder and decoder for both sides |
 | `ControlLink`, `WebSocketControlLink` | One connection of the control channel as a protocol, and the one over `WS /control` of another Mac |
@@ -176,6 +177,10 @@ The control channel (`WorkspaceStore`):
   `dismissNotice(_:)`. `TerminalRow.ended` is true when the row's terminal has ended (the serving
   Mac sends an empty `jobName`). It is not `exited`, which is also true for an agent that is back
   at its shell.
+- `settings.server` (2.8.0) says who serves: a `ServerInfo` with the server's `build` identity and
+  its `setupError`, or nil. Read a nil as unknown, which is what a server before 2.8.0 sends.
+  `stopServer()` asks the serving process to stop and throws the server's `ControlError`
+  unchanged. Like the rest of settings it is for the store of the serving Mac's own window only.
 
 The terminal stream:
 
@@ -484,6 +489,22 @@ channel stays at protocol version 1.
   `unknown-method` and nothing changes.
 - On `WorkspaceStore`: `setTerminalProfile(_:)`, which throws the server's `ControlError`
   unchanged.
+
+## Added in 2.8.0
+
+Everything is an addition, and nothing public is removed or changes its signature. The control
+channel stays at protocol version 1. `ServerSettings.init` gained a last parameter with a default,
+so a caller that builds one still compiles.
+
+- The `settings` part carries a `server` object (`ServerInfo`): `build`, the server's build
+  identity, and `setup_error`, the reason the server can open no terminal, left out when there is
+  none. The object itself is left out when nil. A 2.7.0 client skips it, and a 2.8.0 client reads a
+  missing `server` as unknown (`ServerSettings.server` is nil).
+- One method. `server.stop` takes `{}` and answers `{}`, then the serving process closes every
+  terminal and exits. Served on the Unix socket of the serving Mac only. A WebSocket client is
+  answered `unknown-method` and nothing changes. A server whose process is not its own to end
+  answers `failed`, "This server cannot be stopped by request.".
+- On `WorkspaceStore`: `stopServer()`, which throws the server's `ControlError` unchanged.
 
 ## Removed in 2.0.0
 
