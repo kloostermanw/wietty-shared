@@ -18,9 +18,4 @@ public struct ServerInfo: Codable, Equatable, Sendable {
         self.build = build
         self.setupError = setupError
     }
-
-    private enum CodingKeys: String, CodingKey {
-        case build
-        case setupError = "setup_error"
-    }
 }
