@@ -292,6 +292,7 @@ struct WorkspaceStoreTests {
         #expect(h.store.state == .unreachable)
         h.sleeps.answer(1, with: true)
         let third = try await h.link(3)
+        #expect(h.store.state == .unreachable)
         try await h.greet(third)
         #expect(h.store.state == .connected)
         await Task.yield()
@@ -317,6 +318,7 @@ struct WorkspaceStoreTests {
         _ = try await h.link(2)
         #expect(h.store.state == .connecting)
     }
+
     /// The first state ends the deadline. Here its sleep wakes all the same, and the
     /// store's own guard is what keeps the link.
     @Test func theDeadlineDoesNothingOnceTheStoreIsConnected() async throws {
