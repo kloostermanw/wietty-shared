@@ -57,7 +57,8 @@ public enum WorkspaceStoreState: Equatable, Sendable {
 /// from before the control channel, and makes it `.incompatible(server: 0, client:)`
 /// for good. Anything else makes it `.unreachable`, and it tries again after the retry
 /// delay, for as long as it takes. A store with no probe (the local one) is
-/// `.unreachable` at once and tries again the same way.
+/// `.unreachable` at once and tries again the same way. It keeps `.unreachable` through
+/// those retries, and is `.connected` when a retry's handshake completes.
 ///
 /// **A timeout closes the link.** A link has no ping, so a peer that vanished without
 /// closing is only noticed by a request that gets no answer. The store then lets go of
