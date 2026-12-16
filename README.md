@@ -64,6 +64,9 @@ The control channel (`WorkspaceStore`):
   `workspaces` as they were, so on a stopped store both are stale, also a `state` that still
   reads `.connected`. Gate any UI that acts on `workspaces` on `state`, and do not show a store
   you stopped, or a Mac that is gone shows its terminals as live.
+- `connecting` is the first connect's (and a probing store's), not a retry's of a store with no
+  probe: such a store says `unreachable` at its drop and keeps it until a retry's handshake
+  completes.
 - Call `WorkspaceStoresController.sync()` once at launch and again after every add, edit, or
   remove of a connection. Nothing enforces this, and a missed call fails silently.
 - Every action is `async throws` and waits for the server's answer. It throws a `ControlError`:
@@ -505,6 +508,12 @@ so a caller that builds one still compiles.
   answered `unknown-method` and nothing changes. A server whose process is not its own to end
   answers `failed`, "This server cannot be stopped by request.".
 - On `WorkspaceStore`: `stopServer()`, which throws the server's `ControlError` unchanged.
+
+## Fixed in 2.8.1
+
+A `WorkspaceStore` made with no probe keeps `unreachable` through its retries, and goes from
+`unreachable` straight to `connected` when a retry's handshake completes. Nothing else changed,
+and a store with a probe behaves as before.
 
 ## Removed in 2.0.0
 

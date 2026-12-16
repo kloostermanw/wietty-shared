@@ -273,6 +273,52 @@ struct WorkspaceStoreTests {
         #expect(await h.sleeps.inputs.first(2).last == Self.retry)
     }
 
+    /// A store with no probe says `unreachable` once and keeps saying it while it
+    /// retries: a retry's connect sets no `connecting`, so a section's line is steady.
+    @Test func aRetryWithNoProbeKeepsUnreachable() async throws {
+        let h = Harness(probe: false)
+        let first = try await h.connected()
+        let watcher = StateWatcher(h.store)
+        watcher.watch()
+
+        first.close()
+        await until { h.store.state == .unreachable }
+        #expect(await h.sleeps.inputs.first(1) == [Self.retry])
+        h.sleeps.answer(0, with: true)
+        let second = try await h.link(2)
+        #expect(h.store.state == .unreachable)
+        second.close()
+        _ = await h.sleeps.inputs.first(2)
+        #expect(h.store.state == .unreachable)
+        h.sleeps.answer(1, with: true)
+        let third = try await h.link(3)
+        #expect(h.store.state == .unreachable)
+        try await h.greet(third)
+        #expect(h.store.state == .connected)
+        await Task.yield()
+        #expect(!watcher.seen.contains(.connecting))
+    }
+
+    /// The first connect of a store with no probe is still `connecting`.
+    @Test func theFirstConnectWithNoProbeIsConnecting() async throws {
+        let h = Harness(probe: false)
+        h.store.start()
+        _ = try await h.link()
+        #expect(h.store.state == .connecting)
+    }
+
+    /// A stop and a start is a first connect again.
+    @Test func aStartAfterAStopIsConnectingAgain() async throws {
+        let h = Harness(probe: false)
+        let first = try await h.connected()
+        first.close()
+        await until { h.store.state == .unreachable }
+        h.store.stop()
+        h.store.start()
+        _ = try await h.link(2)
+        #expect(h.store.state == .connecting)
+    }
+
     /// The first state ends the deadline. Here its sleep wakes all the same, and the
     /// store's own guard is what keeps the link.
     @Test func theDeadlineDoesNothingOnceTheStoreIsConnected() async throws {
@@ -813,7 +859,7 @@ struct WorkspaceStoreTests {
         h.sleeps.answer(0, with: true)
         let second = try await h.link(2)
         #expect(second.sent.all == [.hello(protocolVersion: Self.version)])
-        #expect(h.store.state == .connecting)
+        #expect(h.store.state == .unreachable)
     }
 
     /// A link that keeps failing is tried again each time, and each new link counts its
@@ -2314,5 +2360,22 @@ extension WorkspaceStoreTests {
         link.deliver(.response(id: 1, outcome: .failure(refusal)))
         #expect(await failure(of: pending) == refusal)
         #expect(h.store.state == .connected)
+    }
+}
+
+/// Records every value a store's `state` takes, by observation.
+@MainActor private final class StateWatcher {
+    private let store: WorkspaceStore
+    private(set) var seen: [WorkspaceStoreState] = []
+
+    init(_ store: WorkspaceStore) { self.store = store }
+
+    func watch() {
+        withObservationTracking { _ = store.state } onChange: { [self] in
+            Task { @MainActor in
+                seen.append(store.state)
+                watch()
+            }
+        }
     }
 }

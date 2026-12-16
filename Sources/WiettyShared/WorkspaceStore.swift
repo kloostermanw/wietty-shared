@@ -4,7 +4,9 @@ import Observation
 /// Where a `WorkspaceStore` stands with the Mac it shows.
 public enum WorkspaceStoreState: Equatable, Sendable {
     /// A link is being made or is waiting for the server's `hello` and its first state,
-    /// or a link dropped and the store does not know yet why.
+    /// or a link dropped and the store with a probe does not know yet why. It is the
+    /// first connect's, and a probing store's retries, never a retry's of a store with
+    /// no probe, which stays `unreachable` until its handshake completes.
     case connecting
     /// The handshake is done and the `workspaces` part has arrived at least once.
     case connected
@@ -55,7 +57,8 @@ public enum WorkspaceStoreState: Equatable, Sendable {
 /// from before the control channel, and makes it `.incompatible(server: 0, client:)`
 /// for good. Anything else makes it `.unreachable`, and it tries again after the retry
 /// delay, for as long as it takes. A store with no probe (the local one) is
-/// `.unreachable` at once and tries again the same way.
+/// `.unreachable` at once and tries again the same way. It keeps `.unreachable` through
+/// those retries, and is `.connected` when a retry's handshake completes.
 ///
 /// **A timeout closes the link.** A link has no ping, so a peer that vanished without
 /// closing is only noticed by a request that gets no answer. The store then lets go of
@@ -251,7 +254,7 @@ public final class WorkspaceStore {
         releaseLink()
     }
 
-    private func connect() {
+    private func connect(retry: Bool = false) {
         guard let link = makeLink() else {
             setState(.unreachable)
             return
@@ -260,7 +263,10 @@ public final class WorkspaceStore {
         self.link = link
         greeted = false
         nextRequestId = 1
-        setState(.connecting)
+        // A retry of a store with no probe keeps `unreachable` until the handshake
+        // completes: such a store retries without end, and `connecting` on every
+        // attempt would make whoever draws the state flicker once per retry.
+        if !(retry && probe == nil) { setState(.connecting) }
 
         // The reader holds the stream and not the link, and the store only weakly, so
         // neither is kept by it. It ends when the stream does: after the link's
@@ -399,7 +405,10 @@ public final class WorkspaceStore {
 
     /// The current link is gone: by its own `.closed`, because a request timed out, or
     /// because its handshake did. Only ever called for the current link, and there is
-    /// one only while the store runs, so there is always something to recover.
+    /// one only while the store runs, so there is always something to recover. A store
+    /// with no probe says `unreachable` at once and keeps it through every retry, so a
+    /// line that draws the state is steady. A store with a probe says `connecting`
+    /// until the probe answers.
     private func dropped() {
         releaseLink()
         recovery?.cancel()
@@ -431,7 +440,7 @@ public final class WorkspaceStore {
             }
             guard (try? await sleep(retryDelay)) != nil else { return }
             guard let self, self.isCurrent(generation) else { return }
-            self.connect()
+            self.connect(retry: true)
         }
     }
 
