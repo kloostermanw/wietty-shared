@@ -30,6 +30,7 @@ macOS app as well, so they are the one definition both ends of a stream speak.
 | `GridOwnership` | Whether this viewer's claim is the grid in force, counted from the claims sent and the resizes received |
 | `RemoteTerminalConnection` | The same stream for a terminal view on the main actor, in repaint mode. The iPadOS client uses it; the macOS app uses `TerminalStreamConnection` directly |
 | `RemoteConnection`, `RemoteConnectionsStore`, `SecretStore` | Saved connections, with tokens in the Keychain |
+| `TerminalProfileSettings` | The params of `terminal.set_profile`: what this Mac's window says a terminal answers a program with (2.7.0). The server validates it |
 
 The protocol itself is documented in the macOS repo, at `docs/remote-access.md`.
 
